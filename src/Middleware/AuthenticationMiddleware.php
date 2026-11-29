@@ -49,11 +49,19 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
         $rollbackScope = $transportState?->checkpoint(terminal: true);
 
         try {
+            if ($transportState?->cleared === true) {
+                return $handler->handle($this->clearedRequest($request, $transportState));
+            }
+
             if ($request->getAttribute(DeniedReasonInterface::class) instanceof DeniedReasonInterface) {
                 return $handler->handle($request);
             }
 
             $payloads = $this->payloads($request);
+            if ($transportState?->cleared === true) {
+                return $handler->handle($this->clearedRequest($request, $transportState));
+            }
+
             if ($payloads === []) {
                 return $handler->handle($request);
             }
@@ -76,6 +84,11 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
             );
 
             foreach ($payloads as $payload) {
+                if ($transportState->cleared) {
+                    $result = new AuthenticationResult(new InvalidCredentials());
+                    break;
+                }
+
                 $rollbackCandidate = $transportState->checkpoint(terminal: true);
                 $candidate = $this->authenticator->attempt(
                     $payload,
@@ -86,6 +99,11 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
                     ]),
                 );
                 $result = $candidate;
+
+                if ($transportState->cleared) {
+                    $result = new AuthenticationResult(new InvalidCredentials());
+                    break;
+                }
 
                 if ($candidate->subject instanceof IdentityInterface) {
                     break;
@@ -101,9 +119,12 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
             }
 
             if (
-                $result->subject instanceof IdentityInterface
-                && $existingIdentity instanceof IdentityInterface
-                && !$result->subject->uuid->equals($existingIdentity->uuid)
+                $transportState->cleared
+                || (
+                    $result->subject instanceof IdentityInterface
+                    && $existingIdentity instanceof IdentityInterface
+                    && !$result->subject->uuid->equals($existingIdentity->uuid)
+                )
             ) {
                 $result = new AuthenticationResult(new InvalidCredentials());
             }
@@ -164,6 +185,10 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
                 );
             }
 
+            if ($transportState->cleared) {
+                $request = $this->clearedRequest($request, $transportState);
+            }
+
             $response = $handler->handle($request);
         } catch (\Throwable $exception) {
             $rollbackScope?->__invoke();
@@ -176,6 +201,33 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
         }
 
         return $transportState->apply($request, $response);
+    }
+
+    /**
+     * Terminal removal is also a denial for subsequent authentication in
+     * this request. Do not expose a revoked grant as an authenticated state.
+     */
+    private function clearedRequest(
+        #[\SensitiveParameter] ServerRequestInterface $request,
+        CredentialTransportState $transportState,
+    ): ServerRequestInterface {
+        if ($this->storage !== null) {
+            $transportState->register($this->storage);
+        }
+
+        $authState = $request->getAttribute(AuthenticationStateInterface::class);
+        $denial = $request->getAttribute(DeniedReasonInterface::class);
+        $request = $request
+            ->withoutAttribute(IdentityInterface::class)
+            ->withoutAttribute(AuthenticationStateInterface::class);
+        if ($authState instanceof AuthenticationStateInterface) {
+            $request = $request->withoutAttribute($authState::class);
+        }
+
+        return $request->withAttribute(
+            DeniedReasonInterface::class,
+            $denial instanceof DeniedReasonInterface ? $denial : new InvalidCredentials(),
+        );
     }
 
     /** @return list<object> */

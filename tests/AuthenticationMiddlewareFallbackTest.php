@@ -187,6 +187,7 @@ final class AuthenticationMiddlewareFallbackTest extends TestCase
 
                     return new AuthenticationResult(new InvalidCredentials(), continueOnFailure: true);
                 }
+                self::assertFalse($terminalClear, 'Terminal clear must stop fallback attempts.');
                 $state->onDiscard(static function () use ($observed, $replacement): void {
                     $observed->discarded[] = 'replacement';
                     $replacement->active = false;
@@ -200,10 +201,18 @@ final class AuthenticationMiddlewareFallbackTest extends TestCase
             },
         );
 
-        self::assertSame($terminalClear ? ['outer', 'failed', 'replacement'] : ['outer', 'failed'], $observed->discarded);
+        self::assertSame(['outer', 'failed'], $observed->discarded);
         self::assertFalse($observed->session->active);
-        self::assertSame(!$terminalClear, $replacement->active);
-        self::assertSame($replacement, $observed->request?->getAttribute(AuthenticationStateInterface::class));
+        if ($terminalClear) {
+            self::assertNull($observed->request?->getAttribute(IdentityInterface::class));
+            self::assertNull($observed->request?->getAttribute(AuthenticationStateInterface::class));
+            self::assertNull($observed->request?->getAttribute(FallbackSession::class));
+            self::assertInstanceOf(InvalidCredentials::class, $observed->request?->getAttribute(DeniedReasonInterface::class));
+        } else {
+            self::assertSame($identity, $observed->request?->getAttribute(IdentityInterface::class));
+            self::assertSame($replacement, $observed->request?->getAttribute(AuthenticationStateInterface::class));
+            self::assertTrue($replacement->active);
+        }
         self::assertSame('', $response->getHeaderLine('X-Outer-Credential'));
         self::assertSame('', $response->getHeaderLine('X-Failed-Credential'));
         self::assertSame($terminalClear ? '' : 'replacement', $response->getHeaderLine('X-Inner-Credential'));
@@ -215,6 +224,106 @@ final class AuthenticationMiddlewareFallbackTest extends TestCase
     {
         yield 'replacement' => [false];
         yield 'terminal clear' => [true];
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function clearBoundaries(): iterable
+    {
+        yield 'already cleared' => ['before'];
+        yield 'clear during empty extraction' => ['empty'];
+        yield 'clear during extraction with payload' => ['extract'];
+        yield 'clear during successful attempt' => ['attempt'];
+        yield 'clear during fallback compensation' => ['cleanup'];
+        yield 'clear during request decoration' => ['decorate'];
+    }
+
+    #[DataProvider('clearBoundaries')]
+    public function testTerminalClearNeverExposesAuthenticatedIdentityDownstream(string $boundary): void
+    {
+        $state = new CredentialTransportState();
+        $session = new FallbackSession();
+        $identity = $this->identity();
+        $storage = new FallbackStorage('X-Credential');
+        $compensated = 0;
+        $state->onDiscard(static function () use ($session, &$compensated): void {
+            $session->active = false;
+            ++$compensated;
+        });
+        $state->queue($storage, new FallbackCredential('old'));
+        if ($boundary === 'before') {
+            $state->clear($storage);
+        }
+
+        $extractor = $this->createMock(PayloadExtractorInterface::class);
+        $extractor->expects($boundary === 'before' ? self::never() : self::once())->method('extract')
+            ->willReturnCallback(static function () use ($state, $storage, $boundary): ?object {
+                if ($boundary === 'extract' || $boundary === 'empty') {
+                    $state->clear($storage);
+                }
+
+                return $boundary === 'empty' ? null : new FallbackCandidate(0);
+            });
+        $authenticator = $this->createMock(AuthenticatorInterface::class);
+        $authenticator->expects(in_array($boundary, ['attempt', 'cleanup', 'decorate'], true) ? self::once() : self::never())
+            ->method('attempt')->willReturnCallback(
+                static function () use ($state, $storage, $boundary, $identity, $session): AuthenticationResult {
+                    if ($boundary === 'attempt') {
+                        $state->clear($storage);
+                    }
+                    if ($boundary === 'cleanup') {
+                        $state->onDiscard(static fn() => $state->clear($storage));
+
+                        return new AuthenticationResult(new InvalidCredentials(), continueOnFailure: true);
+                    }
+
+                    return new AuthenticationResult($identity, new FallbackCredential('new'), $session, evidence: new AuthenticationEvidence(['test']));
+                },
+            );
+        $request = new class($state, $storage, $boundary === 'decorate') extends ServerRequest {
+            public function __construct(
+                private CredentialTransportState $transport,
+                private PayloadStorageInterface $storage,
+                private bool $cancelDuringDecoration,
+            ) {
+                parent::__construct('GET', '/');
+            }
+
+            public function withoutAttribute($name): ServerRequestInterface
+            {
+                if ($this->cancelDuringDecoration && $name === IdentityInterface::class) {
+                    $this->cancelDuringDecoration = false;
+                    $this->transport->clear($this->storage);
+                }
+
+                return parent::withoutAttribute($name);
+            }
+        };
+        $request = $request
+            ->withAttribute(CredentialTransportState::class, $state)
+            ->withAttribute(IdentityInterface::class, $identity)
+            ->withAttribute(AuthenticationStateInterface::class, $session)
+            ->withAttribute(FallbackSession::class, $session);
+
+        $endpoint = $this->createMock(RequestHandlerInterface::class);
+        $endpoint->expects(self::once())->method('handle')->willReturnCallback(
+            static function (ServerRequestInterface $request) use ($state): ResponseInterface {
+                self::assertNull($request->getAttribute(IdentityInterface::class));
+                self::assertNull($request->getAttribute(AuthenticationStateInterface::class));
+                self::assertNull($request->getAttribute(FallbackSession::class));
+                self::assertInstanceOf(InvalidCredentials::class, $request->getAttribute(DeniedReasonInterface::class));
+                self::assertSame($state, $request->getAttribute(CredentialTransportState::class));
+
+                return new Response(401, ['X-Credential' => 'stale']);
+            },
+        );
+
+        $response = (new AuthenticationMiddleware($extractor, $authenticator, $storage))->process($request, $endpoint);
+        $response = $state->apply($request, $response);
+        self::assertSame(401, $response->getStatusCode());
+        self::assertFalse($response->hasHeader('X-Credential'));
+        self::assertTrue($state->cleared);
+        self::assertFalse($session->active);
+        self::assertSame(1, $compensated);
     }
 
     /** @param \Closure(int, CredentialTransportState): AuthenticationResult $attempt */

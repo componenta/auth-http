@@ -119,3 +119,13 @@ with their payloads. A failure aborts the batch and compensates unpublished
 credentials, while terminal clear remains authoritative and skips later checks.
 Assertions must not publish a response or leave additional pending work.
 This checks the response-preparation boundary, not the later network emission.
+
+A terminal clear is also authoritative for later AuthenticationMiddleware
+processing in that request. A cleared shared transport does not extract or
+attempt another credential, and cancellation during extraction, an attempt,
+fallback compensation or request decoration cannot expose an authenticated
+identity or a revoked authentication state to the downstream handler. The
+middleware preserves an existing denial reason or supplies InvalidCredentials.
+This differs from discardQueued(), which permits legitimate replacement and
+fallback. It does not retroactively undo downstream application work that
+already executed before a later logout.

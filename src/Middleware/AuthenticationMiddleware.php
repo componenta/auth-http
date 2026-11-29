@@ -63,18 +63,22 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
             ? new CredentialTransportState()
             : $existingTransportState;
 
-        if ($this->storage !== null) {
-            $transportState->register($this->storage);
-        }
-
-        $request = $request->withAttribute(
-            CredentialTransportState::class,
-            $transportState,
-        );
+        // A borrower must cancel its failed scope even when an intervening
+        // error handler converts the exception into a normal response.
+        $rollbackScope = $transportState->checkpoint(terminal: true);
 
         $result = null;
 
         try {
+            if ($this->storage !== null) {
+                $transportState->register($this->storage);
+            }
+
+            $request = $request->withAttribute(
+                CredentialTransportState::class,
+                $transportState,
+            );
+
             foreach ($payloads as $payload) {
                 $rollbackCandidate = $transportState->checkpoint();
                 $candidate = $this->authenticator->attempt(
@@ -167,9 +171,7 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
 
             $response = $handler->handle($request);
         } catch (\Throwable $exception) {
-            if ($ownsTransportState) {
-                $transportState->discardQueued();
-            }
+            $rollbackScope();
 
             throw $exception;
         }

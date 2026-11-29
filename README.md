@@ -77,3 +77,11 @@ silently releasing credentials that were never queued. During publication-failur
 cleanup, newly registered compensation callbacks run immediately and their queued
 work cannot escape cleanup. The existing checkpoint/single-pass discard semantics
 remain unchanged outside terminal publication cleanup.
+
+An authentication middleware that borrows request-scoped transport state rolls
+back its own registrations if authentication, decoration or downstream handling
+throws. This prevents a caught nested failure from publishing the failed inner
+credential when an error handler returns a response to the outer owner. Existing
+outer work remains pending; if the exception propagates to the owner, that owner
+also rolls back its own scope. Terminal rollback compensates reentrant work from
+cleanup immediately, unlike an ordinary candidate checkpoint.

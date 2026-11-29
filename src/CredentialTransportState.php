@@ -42,19 +42,22 @@ final class CredentialTransportState
     /**
      * Captures a one-shot rollback of later registrations still pending here.
      * Explicit global cancellation and in-flight publication remain authoritative.
+     * Terminal rollback also prevents newly registered compensation work from
+     * escaping the failed scope.
      *
      * @internal Used to isolate a soft-failed authentication candidate.
      * @return \Closure(): void
      */
-    public function checkpoint(): \Closure
+    public function checkpoint(bool $terminal = false): \Closure
     {
         $watermark = $this->lastRegistrationId;
         $used = false;
 
-        return function () use ($watermark, &$used): void {
+        return function () use ($watermark, &$used, $terminal): void {
             if ($used) return;
             $used = true;
-            $this->discardAfter($watermark);
+            if ($terminal) $this->discardUnpublished($watermark);
+            else $this->discardAfter($watermark);
         };
     }
     public function discardQueued(): void
@@ -80,13 +83,14 @@ final class CredentialTransportState
         if ($failure !== null) throw $failure;
     }
     /** Compensate work left by a failed or incomplete publication, including reentrant registrations. */
-    private function discardUnpublished(): void
+    private function discardUnpublished(int $watermark = 0): void
     {
+        $previous = $this->discardingPublication;
         $this->discardingPublication = true;
         try {
-            $this->discardQueued();
+            $this->discardAfter($watermark);
         } finally {
-            $this->discardingPublication = false;
+            $this->discardingPublication = $previous;
         }
     }
     /** Makes credential removal terminal for this request, including in-flight publication. */

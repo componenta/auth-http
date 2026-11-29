@@ -150,6 +150,26 @@ final class CredentialTransportCheckpointTest extends TestCase
         self::assertSame(['outer', 'active'], $response->getHeader('X-Credential'));
     }
 
+    public function testTerminalRollbackCompensatesWorkRegisteredDuringCleanupAndPreservesOuterWork(): void
+    {
+        $state = new CredentialTransportState();
+        $discarded = [];
+        $this->register($state, $discarded, 'outer');
+        $rollback = $state->checkpoint(terminal: true);
+        $state->queue($this->storage('failed'), new \stdClass());
+        $state->onDiscard(function () use ($state, &$discarded): void {
+            $discarded[] = 'failed';
+            $this->register($state, $discarded, 'late');
+        });
+
+        $rollback();
+        $response = $state->apply(new ServerRequest('GET', '/'), new Response());
+
+        self::assertSame(['failed', 'late'], $discarded);
+        self::assertSame(['outer'], $response->getHeader('X-Credential'));
+        self::assertTrue($state->empty);
+    }
+
     /** @return iterable<string, array{bool}> */
     public static function globalCancellations(): iterable
     {

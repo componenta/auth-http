@@ -15,8 +15,10 @@ use Componenta\Auth\Http\PayloadStorageInterface;
 use Componenta\Identity\IdentityInterface;
 use Componenta\Identity\Uuid;
 use Componenta\Identity\UuidInterface;
+use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 
@@ -46,10 +48,18 @@ final class AuthenticationMiddlewareCleanupTest extends TestCase
         self::assertSame(1, $observed->discarded);
     }
 
-    public function testBorrowerLeavesFailureCompensationToTheExistingOwner(): void
+    public function testBorrowerCompensatesItsFailedScopeWithoutDiscardingOuterWork(): void
     {
         $observed = new MiddlewareCleanupObservation();
         $state = new CredentialTransportState();
+        $outerDiscarded = 0;
+        $state->onDiscard(static function () use (&$outerDiscarded): void { ++$outerDiscarded; });
+        $outerStorage = $this->createStub(PayloadStorageInterface::class);
+        $outerStorage->method('store')->willReturnCallback(
+            static fn(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface =>
+                $response->withHeader('X-Outer', 'accepted'),
+        );
+        $state->queue($outerStorage, new \stdClass());
         $middleware = $this->middleware(
             fn(object $payload, ContextInterface $context): AuthenticationResult =>
                 $this->issuedResult($context, $observed),
@@ -66,8 +76,12 @@ final class AuthenticationMiddlewareCleanupTest extends TestCase
         }
 
         self::assertSame($state, $observed->state);
-        self::assertSame(0, $observed->discarded);
-        self::assertFalse($state->empty);
+        self::assertSame(1, $observed->discarded);
+        self::assertSame(0, $outerDiscarded);
+        $response = $state->apply(new ServerRequest('GET', '/'), new Response());
+        self::assertSame('accepted', $response->getHeaderLine('X-Outer'));
+        self::assertSame(0, $outerDiscarded);
+        self::assertTrue($state->empty);
         $state->discardQueued();
         self::assertSame(1, $observed->discarded);
     }
@@ -116,15 +130,60 @@ final class AuthenticationMiddlewareCleanupTest extends TestCase
         self::assertSame(1, $innerObserved->discarded);
     }
 
+    public function testCaughtNestedFailureCannotPublishTheInnerCredential(): void
+    {
+        $outerObserved = new MiddlewareCleanupObservation();
+        $innerObserved = new MiddlewareCleanupObservation();
+        $outerStorage = $this->createStub(PayloadStorageInterface::class);
+        $outerStorage->method('store')->willReturnCallback(
+            static fn(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface =>
+                $response->withHeader('X-Outer', 'accepted'),
+        );
+        $outer = $this->middleware(
+            fn(object $payload, ContextInterface $context): AuthenticationResult =>
+                $this->issuedResult($context, $outerObserved),
+            $outerStorage,
+        );
+        $inner = $this->middleware(
+            fn(object $payload, ContextInterface $context): AuthenticationResult =>
+                $this->issuedResult($context, $innerObserved),
+        );
+        $failure = new \RuntimeException('Inner request failed.');
+        $failing = $this->createStub(RequestHandlerInterface::class);
+        $failing->method('handle')->willThrowException($failure);
+        $recovering = $this->createStub(RequestHandlerInterface::class);
+        $recovering->method('handle')->willReturnCallback(
+            static function (ServerRequestInterface $request) use ($inner, $failing, $failure): ResponseInterface {
+                try {
+                    return $inner->process($request, $failing);
+                } catch (\RuntimeException $observed) {
+                    self::assertSame($failure, $observed);
+                    return new Response(400);
+                }
+            },
+        );
+
+        $response = $outer->process(new ServerRequest('GET', '/'), $recovering);
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertSame('accepted', $response->getHeaderLine('X-Outer'));
+        self::assertSame(0, $outerObserved->discarded);
+        self::assertSame(1, $innerObserved->discarded);
+        self::assertSame($outerObserved->state, $innerObserved->state);
+        self::assertTrue($outerObserved->state->empty);
+    }
+
     /** @param \Closure(object, ContextInterface): AuthenticationResult $attempt */
-    private function middleware(\Closure $attempt): AuthenticationMiddleware
+    private function middleware(\Closure $attempt, ?PayloadStorageInterface $storage = null): AuthenticationMiddleware
     {
         $extractor = $this->createStub(PayloadExtractorInterface::class);
         $extractor->method('extract')->willReturn(new \stdClass());
         $authenticator = $this->createStub(AuthenticatorInterface::class);
         $authenticator->method('attempt')->willReturnCallback($attempt);
-        $storage = $this->createMock(PayloadStorageInterface::class);
-        $storage->expects(self::never())->method('store');
+        if ($storage === null) {
+            $storage = $this->createMock(PayloadStorageInterface::class);
+            $storage->expects(self::never())->method('store');
+        }
 
         return new AuthenticationMiddleware($extractor, $authenticator, $storage);
     }

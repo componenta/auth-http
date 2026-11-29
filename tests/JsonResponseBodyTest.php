@@ -6,35 +6,61 @@ namespace Componenta\Auth\Http\Tests;
 
 use Componenta\Auth\Http\JsonResponseBody;
 use Nyholm\Psr7\Response;
+use Nyholm\Psr7\Stream;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 use RuntimeException;
 
 final class JsonResponseBodyTest extends TestCase
 {
-    public function testCompleteNestedJsonWithPartialWritesAndExistingPosition(): void
+    /** @return iterable<string, array{int}> */
+    public static function writeSizes(): iterable
+    {
+        yield 'single byte' => [1];
+        yield 'small writes' => [7];
+        yield 'chunk boundary' => [65536];
+        yield 'full writes' => [PHP_INT_MAX];
+    }
+
+    #[DataProvider('writeSizes')]
+    public function testCompleteNestedJsonAcrossDifferentWriteSizes(int $chunkBytes): void
     {
         $payload = ['token' => str_repeat('a', 70000), 'options' => ['x' => [1, true, null, 'å']]];
-        $bytes = 'prefix';
-        $stream = $this->createMock(StreamInterface::class);
-        $stream->expects(self::once())->method('isWritable')->willReturn(true);
-        $stream->expects(self::atLeast(2))->method('write')->willReturnCallback(
-            static function (string $chunk) use (&$bytes): int {
-                $written = min(4096, strlen($chunk));
+        $bytes = '';
+        $stream = $this->createStub(StreamInterface::class);
+        $stream->method('isWritable')->willReturn(true);
+        $stream->method('write')->willReturnCallback(
+            static function (string $chunk) use (&$bytes, $chunkBytes): int {
+                $written = min($chunkBytes, strlen($chunk));
                 $bytes .= substr($chunk, 0, $written);
                 return $written;
             },
         );
-        $stream->expects(self::never())->method('rewind');
-        $stream->expects(self::never())->method('seek');
-        $stream->expects(self::never())->method('close');
 
         JsonResponseBody::write(new Response(200, [], $stream), $payload);
 
-        self::assertSame('prefix' . json_encode($payload, JSON_THROW_ON_ERROR), $bytes);
+        self::assertSame('{"token":"' . str_repeat('a', 70000) . '","options":{"x":[1,true,null,"\u00e5"]}}', $bytes);
     }
 
+    public function testDoesNotOwnTheStreamOrChangeResponseHeaders(): void
+    {
+        $stream = Stream::create('prefix............suffix');
+        $stream->seek(6);
+        $response = new Response(201, ['Content-Type' => 'application/custom', 'X-Test' => 'retained'], $stream);
+
+        JsonResponseBody::write($response, ['x' => 1]);
+
+        self::assertSame(13, $stream->tell());
+        self::assertTrue($stream->isWritable());
+        self::assertSame('prefix{"x":1}.....suffix', (string) $stream);
+        self::assertSame(201, $response->getStatusCode());
+        self::assertSame('application/custom', $response->getHeaderLine('Content-Type'));
+        self::assertSame('retained', $response->getHeaderLine('X-Test'));
+    }
+
+    /** @return iterable<string, array{int}> */
     public static function invalidWrites(): iterable
     {
         yield 'stall' => [0];
@@ -65,15 +91,62 @@ final class JsonResponseBodyTest extends TestCase
         JsonResponseBody::write(new Response(200, [], $stream), ['token' => 'synthetic']);
     }
 
-    public function testEncodingFailureDoesNotAccessStream(): void
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function invalidPayloads(): iterable
     {
-        $stream = $this->createMock(StreamInterface::class);
-        $stream->expects(self::never())->method('isWritable');
-        $stream->expects(self::never())->method('write');
+        yield 'invalid UTF-8' => [['token' => "\xff"]];
+        yield 'nonfinite number' => [['number' => INF]];
+        yield 'serializer throws' => [['token' => new class implements \JsonSerializable {
+            public function jsonSerialize(): mixed
+            {
+                throw new RuntimeException('synthetic-secret-marker');
+            }
+        }]];
+    }
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Could not encode authentication response.');
-        JsonResponseBody::write(new Response(200, [], $stream), ['token' => "\xff"]);
+    #[DataProvider('invalidPayloads')]
+    public function testEncodingFailureDoesNotAccessStream(array $payload): void
+    {
+        $response = $this->createMock(ResponseInterface::class);
+        $response->expects(self::never())->method('getBody');
+
+        try {
+            JsonResponseBody::write($response, $payload);
+            self::fail('An invalid JSON payload must not be published.');
+        } catch (RuntimeException $failure) {
+            self::assertSame('Could not encode authentication response.', $failure->getMessage());
+            self::assertNull($failure->getPrevious());
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function bodyAccessFailures(): iterable
+    {
+        yield 'getBody' => ['getBody'];
+        yield 'isWritable' => ['isWritable'];
+    }
+
+    #[DataProvider('bodyAccessFailures')]
+    public function testBodyAccessFailureIsSanitized(string $stage): void
+    {
+        $cause = new RuntimeException('synthetic-secret-marker');
+        $response = $this->createStub(ResponseInterface::class);
+        if ($stage === 'getBody') {
+            $response->method('getBody')->willThrowException($cause);
+        } else {
+            $stream = $this->createMock(StreamInterface::class);
+            $stream->method('isWritable')->willThrowException($cause);
+            $stream->expects(self::never())->method('write');
+            $response->method('getBody')->willReturn($stream);
+        }
+
+        try {
+            JsonResponseBody::write($response, ['token' => 'synthetic-secret-marker']);
+            self::fail('A response body failure must not report success.');
+        } catch (RuntimeException $failure) {
+            self::assertSame('Could not write a complete authentication response.', $failure->getMessage());
+            self::assertNull($failure->getPrevious());
+        }
     }
 
     public function testStreamFailureDoesNotRetainSecretBearingException(): void

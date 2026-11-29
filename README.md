@@ -36,3 +36,13 @@ cleanup failure propagates, including when it supersedes a publication failure.
 A later pass for the active batch can supersede a failure from a nested clear of
 pending work. Successful publication releases the batch's compensation callbacks
 without invoking them.
+
+## JSON response bodies
+
+`JsonResponseBody::write(ResponseInterface $response, array $payload): void` is
+shared by authentication mechanisms. It uses JSON_THROW_ON_ERROR and
+componenta/stream-writer to complete the body at its current position. It does
+not change headers or own the stream. Encoding and write failures raise a
+sanitized RuntimeException without retaining potentially secret-bearing
+exceptions. A failed response must be discarded and its credential publication
+compensated by the calling mechanism.

@@ -78,6 +78,7 @@ final class ResponseBodyCompletionTest extends TestCase
     {
         $body = '';
         $stream = $this->createStub(StreamInterface::class);
+        $stream->method('isWritable')->willReturn(true);
         $stream->method('write')->willReturnCallback(
             static function (string $bytes) use ($chunkBytes, $stallAfterFirstWrite, &$body): int {
                 if ($stallAfterFirstWrite && $body !== '') return 0;

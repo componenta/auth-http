@@ -8,6 +8,8 @@ use Componenta\Auth\AuthenticationEvidence;
 use Componenta\Auth\AuthenticationResult;
 use Componenta\Auth\AuthenticatorInterface;
 use Componenta\Auth\ContextInterface;
+use Componenta\Auth\Denied\InvalidCredentials;
+use Componenta\Auth\DeniedReasonInterface;
 use Componenta\Auth\Http\CredentialTransportState;
 use Componenta\Auth\Http\Middleware\AuthenticationMiddleware;
 use Componenta\Auth\Http\PayloadExtractorInterface;
@@ -17,6 +19,7 @@ use Componenta\Identity\Uuid;
 use Componenta\Identity\UuidInterface;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -171,6 +174,110 @@ final class AuthenticationMiddlewareCleanupTest extends TestCase
         self::assertSame(1, $innerObserved->discarded);
         self::assertSame($outerObserved->state, $innerObserved->state);
         self::assertTrue($outerObserved->state->empty);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function bypassFailures(): iterable
+    {
+        yield 'no payload' => ['no payload'];
+        yield 'preexisting denial' => ['preexisting denial'];
+        yield 'extractor failure' => ['extractor failure'];
+    }
+
+    #[DataProvider('bypassFailures')]
+    public function testCaughtFailureInBorrowedPassThroughScopeCannotPublishFailedWork(string $mode): void
+    {
+        $outerObserved = new MiddlewareCleanupObservation();
+        $discarded = 0;
+        $failure = new \RuntimeException('Nested scope failed.');
+        $outerStorage = $this->createStub(PayloadStorageInterface::class);
+        $outerStorage->method('store')->willReturnCallback(
+            static fn(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface =>
+                $response->withHeader('X-Outer', 'accepted'),
+        );
+        $outer = $this->middleware(
+            fn(object $payload, ContextInterface $context): AuthenticationResult =>
+                $this->issuedResult($context, $outerObserved),
+            $outerStorage,
+        );
+        $failedStorage = $this->createMock(PayloadStorageInterface::class);
+        $failedStorage->expects(self::never())->method('store');
+        $fail = static function (ServerRequestInterface $request) use ($failedStorage, $failure, &$discarded): never {
+            $state = $request->getAttribute(CredentialTransportState::class);
+            self::assertInstanceOf(CredentialTransportState::class, $state);
+            $state->onDiscard(static function () use (&$discarded): void { ++$discarded; });
+            $state->queue($failedStorage, new \stdClass());
+            throw $failure;
+        };
+        $extractor = $this->createMock(PayloadExtractorInterface::class);
+        $extractor->expects($mode === 'preexisting denial' ? self::never() : self::once())->method('extract')
+            ->willReturnCallback(static function (ServerRequestInterface $request) use ($mode, $fail): ?object {
+                if ($mode === 'extractor failure') {
+                    $fail($request);
+                }
+                return null;
+            });
+        $authenticator = $this->createMock(AuthenticatorInterface::class);
+        $authenticator->expects(self::never())->method('attempt');
+        $inner = new AuthenticationMiddleware($extractor, $authenticator);
+        $endpoint = $this->createMock(RequestHandlerInterface::class);
+        $endpoint->expects($mode === 'extractor failure' ? self::never() : self::once())->method('handle')
+            ->willReturnCallback($fail);
+        $recovering = $this->createStub(RequestHandlerInterface::class);
+        $recovering->method('handle')->willReturnCallback(
+            static function (ServerRequestInterface $request) use ($inner, $endpoint, $mode, $failure): ResponseInterface {
+                if ($mode === 'preexisting denial') {
+                    $request = $request->withAttribute(DeniedReasonInterface::class, new InvalidCredentials());
+                }
+                try {
+                    return $inner->process($request, $endpoint);
+                } catch (\RuntimeException $observed) {
+                    self::assertSame($failure, $observed);
+                    return new Response(400);
+                }
+            },
+        );
+
+        $response = $outer->process(new ServerRequest('GET', '/'), $recovering);
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertSame('accepted', $response->getHeaderLine('X-Outer'));
+        self::assertSame(1, $discarded);
+        self::assertSame(0, $outerObserved->discarded);
+        self::assertTrue($outerObserved->state?->empty);
+    }
+
+    public function testSuccessfulPassThroughPreservesWorkForExistingOwner(): void
+    {
+        $state = new CredentialTransportState();
+        $discarded = 0;
+        $storage = $this->createStub(PayloadStorageInterface::class);
+        $storage->method('store')->willReturnCallback(
+            static fn(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface =>
+                $response->withHeader('X-Deferred', 'accepted'),
+        );
+        $extractor = $this->createStub(PayloadExtractorInterface::class);
+        $extractor->method('extract')->willReturn(null);
+        $authenticator = $this->createMock(AuthenticatorInterface::class);
+        $authenticator->expects(self::never())->method('attempt');
+        $endpoint = $this->createStub(RequestHandlerInterface::class);
+        $endpoint->method('handle')->willReturnCallback(
+            static function (ServerRequestInterface $request) use ($state, $storage, &$discarded): ResponseInterface {
+                self::assertSame($state, $request->getAttribute(CredentialTransportState::class));
+                $state->onDiscard(static function () use (&$discarded): void { ++$discarded; });
+                $state->queue($storage, new \stdClass());
+                return new Response(204);
+            },
+        );
+        $request = (new ServerRequest('GET', '/'))->withAttribute(CredentialTransportState::class, $state);
+        $response = (new AuthenticationMiddleware($extractor, $authenticator))->process($request, $endpoint);
+
+        self::assertFalse($response->hasHeader('X-Deferred'));
+        self::assertFalse($state->empty);
+        $published = $state->apply($request, $response);
+        self::assertSame('accepted', $published->getHeaderLine('X-Deferred'));
+        self::assertSame(0, $discarded);
+        self::assertTrue($state->empty);
     }
 
     /** @param \Closure(object, ContextInterface): AuthenticationResult $attempt */

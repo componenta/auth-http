@@ -37,39 +37,35 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
         #[\SensitiveParameter]
         RequestHandlerInterface $handler,
     ): ResponseInterface {
-        if (
-            $request->getAttribute(DeniedReasonInterface::class)
-                instanceof DeniedReasonInterface
-        ) {
-            return $handler->handle($request);
-        }
-
-        $payloads = $this->payloads($request);
-
-        if ($payloads === []) {
-            return $handler->handle($request);
-        }
-
-        $existingIdentity = $request->getAttribute(IdentityInterface::class);
-        $existingAuthState = $request->getAttribute(
-            AuthenticationStateInterface::class,
-        );
         $existingTransportState = $request->getAttribute(
             CredentialTransportState::class,
         );
-        $ownsTransportState = !$existingTransportState
-            instanceof CredentialTransportState;
-        $transportState = $ownsTransportState
-            ? new CredentialTransportState()
-            : $existingTransportState;
-
-        // A borrower must cancel its failed scope even when an intervening
-        // error handler converts the exception into a normal response.
-        $rollbackScope = $transportState->checkpoint(terminal: true);
-
-        $result = null;
+        $transportState = $existingTransportState instanceof CredentialTransportState
+            ? $existingTransportState
+            : null;
+        $ownsTransportState = $transportState === null;
+        // A borrower owns its entire nested scope, including extraction and
+        // pass-through branches that do not attempt authentication.
+        $rollbackScope = $transportState?->checkpoint(terminal: true);
 
         try {
+            if ($request->getAttribute(DeniedReasonInterface::class) instanceof DeniedReasonInterface) {
+                return $handler->handle($request);
+            }
+
+            $payloads = $this->payloads($request);
+            if ($payloads === []) {
+                return $handler->handle($request);
+            }
+
+            $existingIdentity = $request->getAttribute(IdentityInterface::class);
+            $existingAuthState = $request->getAttribute(AuthenticationStateInterface::class);
+            if ($transportState === null) {
+                $transportState = new CredentialTransportState();
+                $rollbackScope = $transportState->checkpoint(terminal: true);
+            }
+            $result = null;
+
             if ($this->storage !== null) {
                 $transportState->register($this->storage);
             }
@@ -170,7 +166,7 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
 
             $response = $handler->handle($request);
         } catch (\Throwable $exception) {
-            $rollbackScope();
+            $rollbackScope?->__invoke();
 
             throw $exception;
         }

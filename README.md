@@ -93,3 +93,10 @@ Ordinary `discardQueued()` still cancels one snapshot; use
 `discardQueued(terminal: true)` to also compensate reentrant registrations.
 Calling `apply()` from any compensation callback is rejected, so an outer batch
 cannot be accidentally published by a nested rollback.
+
+Borrowed authentication scopes start before payload extraction and also cover
+pass-through handling when no payload is found or a denial attribute is already
+present. Any exception in that scope compensates new work before returning to
+an outer error handler. Successful pass-through still leaves queued work with
+the existing owner; no transport state is allocated for a pass-through request
+that had none.

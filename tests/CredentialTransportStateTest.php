@@ -10,6 +10,7 @@ use Componenta\Auth\Http\PayloadStorageInterface;
 use Componenta\Auth\Http\ReplacingPayloadStorage;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -339,6 +340,135 @@ final class CredentialTransportStateTest extends TestCase
         self::assertSame(['second', 'first'], $discarded);
         self::assertTrue($state->empty);
     }
+    public function testCompensationWithoutAQueuedCredentialIsNotSilentlyReleased(): void
+    {
+        $state = new CredentialTransportState();
+        $discarded = 0;
+        $state->onDiscard(static function () use (&$discarded): void { ++$discarded; });
+        self::assertFalse($state->empty);
+        $response = new Response();
+
+        self::assertSame($response, $state->apply(new ServerRequest('GET', '/'), $response));
+        self::assertSame(1, $discarded);
+        self::assertTrue($state->empty);
+        $state->discardQueued();
+        self::assertSame(1, $discarded);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function lateRegistrations(): iterable
+    {
+        yield 'during storage' => ['storage'];
+        yield 'during header preparation' => ['header'];
+        yield 'compensation without payload' => ['callback-only'];
+    }
+
+    #[DataProvider('lateRegistrations')]
+    public function testUnpublishedLateWorkAbortsEntirePublication(string $stage): void
+    {
+        $state = new CredentialTransportState();
+        $discarded = [];
+        $late = $this->createMock(PayloadStorageInterface::class);
+        $late->expects(self::never())->method('store');
+        $register = static function () use ($state, $late, $stage, &$discarded): void {
+            $state->onDiscard(static function () use (&$discarded): void { $discarded[] = 'late'; });
+            if ($stage !== 'callback-only') {
+                $state->queue($late, new HeaderPayloadFixture('late'));
+            }
+        };
+        $active = $this->createStub(PayloadStorageInterface::class);
+        $active->method('store')->willReturnCallback(
+            static function (ServerRequestInterface $request, ResponseInterface $response) use ($stage, $register): ResponseInterface {
+                if ($stage !== 'header') {
+                    $register();
+                }
+                return $response->withHeader('X-Credential', 'active');
+            },
+        );
+        $state->onDiscard(static function () use (&$discarded): void { $discarded[] = 'active'; });
+        $state->queue($active, new HeaderPayloadFixture('active'));
+        $response = new class($stage, $register) extends Response {
+            public function __construct(private string $stage, private \Closure $register)
+            {
+                parent::__construct();
+            }
+            public function withHeader($name, $value): ResponseInterface
+            {
+                if ($this->stage === 'header' && $name === 'Pragma') {
+                    ($this->register)();
+                }
+                return parent::withHeader($name, $value);
+            }
+        };
+
+        try {
+            $state->apply(new ServerRequest('GET', '/'), $response);
+            self::fail('Unpublished late work must not be lost behind a successful response.');
+        } catch (TransportException $failure) {
+            self::assertSame('Credential work was registered during publication.', $failure->getMessage());
+        }
+
+        self::assertSame(['late', 'active'], $discarded);
+        self::assertTrue($state->empty);
+        self::assertFalse($response->hasHeader('X-Credential'));
+        $state->discardQueued();
+        self::assertSame(['late', 'active'], $discarded);
+    }
+
+    public function testReentrantPublicationCannotPublishASecondBatchBehindTheOwner(): void
+    {
+        $state = new CredentialTransportState();
+        $discarded = [];
+        $request = new ServerRequest('GET', '/');
+        $late = $this->createMock(PayloadStorageInterface::class);
+        $late->expects(self::never())->method('store');
+        $active = $this->createStub(PayloadStorageInterface::class);
+        $active->method('store')->willReturnCallback(
+            static function (ServerRequestInterface $request, ResponseInterface $response) use ($state, $late, &$discarded): ResponseInterface {
+                $state->onDiscard(static function () use (&$discarded): void { $discarded[] = 'late'; });
+                $state->queue($late, new HeaderPayloadFixture('late'));
+                return $state->apply($request, $response);
+            },
+        );
+        $state->queue($active, new HeaderPayloadFixture('active'));
+        $state->onDiscard(static function () use (&$discarded): void { $discarded[] = 'active'; });
+
+        try {
+            $state->apply($request, new Response());
+            self::fail('Reentrant publication must fail.');
+        } catch (TransportException $failure) {
+            self::assertSame('Credential publication is already in progress.', $failure->getMessage());
+        }
+        self::assertSame(['late', 'active'], $discarded);
+        self::assertTrue($state->empty);
+    }
+
+    public function testFailureCompensationDoesNotLeaveWorkRegisteredByCleanup(): void
+    {
+        $state = new CredentialTransportState();
+        $discarded = [];
+        $storage = new HeaderStorageFixture(new TransportException('Publication failed.'));
+        $late = $this->createMock(PayloadStorageInterface::class);
+        $late->expects(self::never())->method('store');
+        $state->queue($storage, new HeaderPayloadFixture('active'));
+        $state->onDiscard(static function () use ($state, $late, &$discarded): void {
+            $discarded[] = 'active';
+            $state->onDiscard(static function () use (&$discarded): void { $discarded[] = 'late'; });
+            $state->queue($late, new HeaderPayloadFixture('late'));
+        });
+
+        try {
+            $state->apply(new ServerRequest('GET', '/'), new Response());
+            self::fail('Publication must fail.');
+        } catch (TransportException $failure) {
+            self::assertSame('Publication failed.', $failure->getMessage());
+        }
+        self::assertSame(['active', 'late'], $discarded);
+        self::assertTrue($state->empty);
+        $state->discardQueued();
+        self::assertSame(['active', 'late'], $discarded);
+    }
+
 }
 
 final readonly class HeaderPayloadFixture

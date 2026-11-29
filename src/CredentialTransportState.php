@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace Componenta\Auth\Http;
+use Componenta\Auth\Http\Exception\TransportException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 final class CredentialTransportState
@@ -13,7 +14,9 @@ final class CredentialTransportState
     private array $discardCallbacks = [];
     private int $lastRegistrationId = 0;
     private bool $clear = false;
-    public bool $empty { get => !$this->clear && $this->queued === []; }
+    private bool $applying = false;
+    private bool $discardingPublication = false;
+    public bool $empty { get => !$this->clear && $this->queued === [] && $this->discardCallbacks === []; }
     public bool $cleared { get => $this->clear; }
     /** @return array{storages:string, queued:string, discardCallbacks:string, cleared:bool} */
     public function __debugInfo(): array
@@ -25,15 +28,15 @@ final class CredentialTransportState
             'cleared' => $this->clear,
         ];
     }
-    public function register(PayloadStorageInterface $storage): void { $this->storages[spl_object_id($storage)] = $storage; }
-    public function queue(PayloadStorageInterface $storage, object $payload): void
+    public function register(#[\SensitiveParameter] PayloadStorageInterface $storage): void { $this->storages[spl_object_id($storage)] = $storage; }
+    public function queue(#[\SensitiveParameter] PayloadStorageInterface $storage, #[\SensitiveParameter] object $payload): void
     {
         $this->register($storage);
-        if (!$this->clear) $this->queued[++$this->lastRegistrationId] = ['storage' => $storage, 'payload' => $payload];
+        if (!$this->clear && !$this->discardingPublication) $this->queued[++$this->lastRegistrationId] = ['storage' => $storage, 'payload' => $payload];
     }
     public function onDiscard(#[\SensitiveParameter] \Closure $callback): void
     {
-        if ($this->clear) { $callback(); return; }
+        if ($this->clear || $this->discardingPublication) { $callback(); return; }
         $this->discardCallbacks[++$this->lastRegistrationId] = $callback;
     }
     /**
@@ -76,12 +79,36 @@ final class CredentialTransportState
         }
         if ($failure !== null) throw $failure;
     }
+    /** Compensate work left by a failed or incomplete publication, including reentrant registrations. */
+    private function discardUnpublished(): void
+    {
+        $this->discardingPublication = true;
+        try {
+            $this->discardQueued();
+        } finally {
+            $this->discardingPublication = false;
+        }
+    }
     /** Makes credential removal terminal for this request, including in-flight publication. */
     public function clear(#[\SensitiveParameter] PayloadStorageInterface $storage): void
     {
         $this->register($storage); $this->clear = true; $this->discardQueued();
     }
     public function apply(
+        #[\SensitiveParameter] ServerRequestInterface $request,
+        #[\SensitiveParameter] ResponseInterface $response,
+    ): ResponseInterface {
+        if ($this->applying) {
+            throw new TransportException('Credential publication is already in progress.');
+        }
+        $this->applying = true;
+        try {
+            return $this->applyPending($request, $response);
+        } finally {
+            $this->applying = false;
+        }
+    }
+    private function applyPending(
         #[\SensitiveParameter] ServerRequestInterface $request,
         #[\SensitiveParameter] ResponseInterface $response,
     ): ResponseInterface {
@@ -99,7 +126,10 @@ final class CredentialTransportState
 
             return $response;
         }
-        if ($this->queued === []) return $response;
+        if ($this->queued === []) {
+            $this->discardUnpublished();
+            return $this->cleared ? $this->applyPending($request, $response) : $response;
+        }
         // Once publication starts, replacement concerns pending work, not
         // the batch currently being committed and its compensation callbacks.
         $queued = $this->queued;
@@ -112,18 +142,21 @@ final class CredentialTransportState
                 if ($this->cleared) break;
             }
             if (!$this->cleared) $response = CredentialResponseHeaders::apply($response);
+            if (!$this->cleared && ($this->queued !== [] || $this->discardCallbacks !== [])) {
+                throw new TransportException('Credential work was registered during publication.');
+            }
         } catch (\Throwable $exception) {
             $this->discardCallbacks = $discardCallbacks + $this->discardCallbacks;
-            $this->discardQueued();
+            $this->discardUnpublished();
             throw $exception;
         }
         // A terminal clear may arrive through a storage or response callback.
         // It cancels the active batch too, unlike replacement of pending work.
         if ($this->cleared) {
             $this->discardCallbacks = $discardCallbacks + $this->discardCallbacks;
-            $this->discardQueued();
+            $this->discardUnpublished();
 
-            return $this->apply($request, $response);
+            return $this->applyPending($request, $response);
         }
 
         return $response;

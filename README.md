@@ -68,3 +68,12 @@ respectively. They leave the body, status and unrelated headers unchanged. A
 PSR-7 header failure raises a sanitized TransportException without a chained
 cause. Callers must discard the response and retain their existing compensation
 policy for unpublished credentials.
+
+Publication owns one batch. Reentrant `apply()` and new work left pending by
+storage/header callbacks abort the publication and compensate both batches;
+callbacks may still explicitly discard their new pending work before returning.
+A compensation-only state is not empty: `apply()` compensates it rather than
+silently releasing credentials that were never queued. During publication-failure
+cleanup, newly registered compensation callbacks run immediately and their queued
+work cannot escape cleanup. The existing checkpoint/single-pass discard semantics
+remain unchanged outside terminal publication cleanup.

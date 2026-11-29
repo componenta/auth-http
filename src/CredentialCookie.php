@@ -8,10 +8,11 @@ use Componenta\Auth\Http\Exception\InvalidPayloadException;
 use Componenta\Auth\Http\Exception\TransportException;
 use Componenta\Http\Cookie\Cookie;
 use Componenta\Http\Cookie\CookieDefinition;
+use Componenta\Http\Cookie\CookieHeader;
 use Componenta\Http\Cookie\CookieHeaderLimits;
 use Componenta\Http\Cookie\Psr7\ResponseCookies;
-use Componenta\Http\Cookie\Psr7\ServerRequestCookies;
 use Componenta\Http\Cookie\SameSite;
+use Componenta\Http\Cookie\SetCookieHeaders;
 use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -53,8 +54,19 @@ final readonly class CredentialCookie
      */
     public function extract(#[SensitiveParameter] ServerRequestInterface $request): ?string
     {
+        // Read the PSR-7 representation separately from Cookie validation.
+        // An adapter failure is not evidence of malformed client credentials.
         try {
-            $value = ServerRequestCookies::get($request, $this->name, $this->limits);
+            $headers = $request->getHeader('Cookie');
+            $parameters = $headers === [] && !$request->hasHeader('Cookie')
+                ? $request->getCookieParams()
+                : [];
+        } catch (Throwable) {
+            throw new TransportException('Could not read authentication cookie.');
+        }
+
+        try {
+            $value = CookieHeader::readValue($headers, $parameters, $this->name, $this->limits);
         } catch (InvalidArgumentException) {
             throw InvalidPayloadException::invalidField($this->name);
         } catch (Throwable) {
@@ -105,10 +117,22 @@ final readonly class CredentialCookie
         #[SensitiveParameter] Cookie $cookie,
     ): ResponseInterface {
         try {
-            return ResponseCookies::setExclusive($response, $cookie);
+            $fields = ResponseCookies::all($response);
+        } catch (Throwable) {
+            throw new TransportException('Could not publish authentication cookie.');
+        }
+
+        try {
+            $fields = SetCookieHeaders::replaceExclusive($fields, $cookie);
         } catch (InvalidArgumentException) {
             // Do not expose response fields or credential values via the cause.
             throw new TransportException('Conflicting or malformed response cookie fields.');
+        } catch (Throwable) {
+            throw new TransportException('Could not publish authentication cookie.');
+        }
+
+        try {
+            return $response->withHeader('Set-Cookie', $fields);
         } catch (Throwable) {
             throw new TransportException('Could not publish authentication cookie.');
         }

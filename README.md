@@ -58,7 +58,11 @@ replace only the configured cookie and preserve unrelated fields. Credential
 types, payload validation, expiration policy and publication compensation remain
 with the concrete transports. Invalid cookie input and response conflicts are
 reported as sanitized Auth HTTP exceptions. Unexpected PSR-7 request or response
-failures are TransportException, not an absent or invalid client credential.
+failures are TransportException, including InvalidArgumentException raised by
+the message adapter. Only malformed input detected by the Cookie parser maps
+to InvalidPayloadException; adapter failures never become a client error.
+CookieHeader::readValue and SetCookieHeaders::replaceExclusive remain the
+shared parsing and scope policies, with separate message read/write boundaries.
 The original exception is intentionally not chained because it may contain
 secret-bearing headers or trace arguments.
 

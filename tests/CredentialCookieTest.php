@@ -103,48 +103,92 @@ final class CredentialCookieTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         new CredentialCookie('__host-auth');
     }
-    /** @return iterable<string, array{\Throwable}> */
+
+    /** @return iterable<string, array{string, class-string<\Throwable>}> */
     public static function transportFailures(): iterable
     {
-        yield 'runtime error' => [new \RuntimeException('synthetic-secret-marker')];
-        yield 'type error' => [new \TypeError('synthetic-secret-marker')];
+        foreach (['getHeader', 'hasHeader', 'getCookieParams'] as $method) {
+            foreach ([\InvalidArgumentException::class, \RuntimeException::class, \TypeError::class] as $cause) {
+                yield $method . ' ' . $cause => [$method, $cause];
+            }
+        }
     }
 
     #[DataProvider('transportFailures')]
-    public function testRequestTransportFailureIsNotAClientErrorAndDoesNotExposeSecrets(\Throwable $cause): void
+    public function testRequestTransportFailureIsNotAClientErrorAndDoesNotExposeSecrets(string $method, string $cause): void
     {
-        $request = $this->createStub(ServerRequestInterface::class);
-        $request->method('getHeader')->willThrowException($cause);
+        $request = $this->createMock(ServerRequestInterface::class);
+        $failure = new $cause('synthetic-secret-marker');
+        if ($method === 'getHeader') {
+            $request->expects(self::once())->method('getHeader')->with('Cookie')->willThrowException($failure);
+            $request->expects(self::never())->method('hasHeader');
+            $request->expects(self::never())->method('getCookieParams');
+        } else {
+            $request->method('getHeader')->willReturn([]);
+            if ($method === 'hasHeader') {
+                $request->expects(self::once())->method('hasHeader')->with('Cookie')->willThrowException($failure);
+                $request->expects(self::never())->method('getCookieParams');
+            } else {
+                $request->method('hasHeader')->willReturn(false);
+                $request->expects(self::once())->method('getCookieParams')->willThrowException($failure);
+            }
+        }
 
         try {
             (new CredentialCookie('__Host-auth'))->extract($request);
-            self::fail('A transport failure must not become an absent credential.');
-        } catch (TransportException $failure) {
-            self::assertSame('Could not read authentication cookie.', $failure->getMessage());
+            self::fail('A transport failure must not become an invalid or absent credential.');
+        } catch (TransportException $observed) {
+            self::assertSame('Could not read authentication cookie.', $observed->getMessage());
+            self::assertNull($observed->getPrevious());
+        }
+    }
+
+    public function testInvalidParsedCookieIsAClientError(): void
+    {
+        $request = (new ServerRequest('GET', '/'))->withCookieParams(['__Host-auth' => ['unexpected']]);
+        try {
+            (new CredentialCookie('__Host-auth'))->extract($request);
+            self::fail('An array-valued parsed credential must be rejected.');
+        } catch (InvalidPayloadException $failure) {
+            self::assertSame('__Host-auth', $failure->field);
             self::assertNull($failure->getPrevious());
         }
     }
 
-    /** @return iterable<string, array{string, string}> */
+    public function testWirePresenceDoesNotConsultParsedCookieParameters(): void
+    {
+        $request = $this->createMock(ServerRequestInterface::class);
+        $request->expects(self::once())->method('getHeader')->with('Cookie')->willReturn([]);
+        $request->expects(self::once())->method('hasHeader')->with('Cookie')->willReturn(true);
+        $request->expects(self::never())->method('getCookieParams');
+
+        self::assertNull((new CredentialCookie('__Host-auth'))->extract($request));
+    }
+
+    /** @return iterable<string, array{string, string, class-string<\Throwable>}> */
     public static function responseFailures(): iterable
     {
         foreach (['store', 'remove'] as $operation) {
             foreach (['getHeader', 'withHeader'] as $method) {
-                yield $operation . ' ' . $method => [$operation, $method];
+                foreach ([\InvalidArgumentException::class, \RuntimeException::class, \TypeError::class] as $cause) {
+                    yield $operation . ' ' . $method . ' ' . $cause => [$operation, $method, $cause];
+                }
             }
         }
     }
 
     #[DataProvider('responseFailures')]
-    public function testResponseTransportFailureDoesNotExposeCredentialOrCause(string $operation, string $method): void
+    public function testResponseTransportFailureDoesNotExposeCredentialOrCause(string $operation, string $method, string $cause): void
     {
         $cookie = new CredentialCookie('__Host-auth');
-        $response = $this->createStub(ResponseInterface::class);
+        $response = $this->createMock(ResponseInterface::class);
+        $failure = new $cause('synthetic-secret-marker');
         if ($method === 'getHeader') {
-            $response->method('getHeader')->willThrowException(new \RuntimeException('synthetic-secret-marker'));
+            $response->expects(self::once())->method('getHeader')->with('Set-Cookie')->willThrowException($failure);
+            $response->expects(self::never())->method('withHeader');
         } else {
             $response->method('getHeader')->willReturn([]);
-            $response->method('withHeader')->willThrowException(new \RuntimeException('synthetic-secret-marker'));
+            $response->expects(self::once())->method('withHeader')->willThrowException($failure);
         }
         $previous = ini_set('zend.exception_ignore_args', '0');
         self::assertNotFalse($previous);

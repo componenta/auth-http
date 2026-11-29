@@ -61,3 +61,10 @@ reported as sanitized Auth HTTP exceptions. Unexpected PSR-7 request or response
 failures are TransportException, not an absent or invalid client credential.
 The original exception is intentionally not chained because it may contain
 secret-bearing headers or trace arguments.
+
+`CredentialResponseHeaders::apply()`, `applyJson()` and `applyEmpty()` apply
+no-store/no-cache response headers, retaining, setting or removing Content-Type
+respectively. They leave the body, status and unrelated headers unchanged. A
+PSR-7 header failure raises a sanitized TransportException without a chained
+cause. Callers must discard the response and retain their existing compensation
+policy for unpublished credentials.

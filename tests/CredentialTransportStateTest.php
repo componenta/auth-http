@@ -329,7 +329,9 @@ final class CredentialTransportStateTest extends TestCase
             $state->apply(new ServerRequest('GET', '/'), $response);
             self::fail('Cache header failure must propagate.');
         } catch (\RuntimeException $exception) {
-            self::assertSame($failure, $exception);
+            self::assertInstanceOf(TransportException::class, $exception);
+            self::assertSame('Could not apply authentication response headers.', $exception->getMessage());
+            self::assertNull($exception->getPrevious());
         }
         $state->discardQueued();
 

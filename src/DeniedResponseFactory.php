@@ -29,7 +29,7 @@ final readonly class DeniedResponseFactory implements DeniedResponseFactoryInter
         $code = self::validCode($reason->code) ? $reason->code : self::FALLBACK_CODE;
         $response = $this->responseFactory->createResponse($this->statusMap[$code] ?? $this->defaultStatus);
         JsonResponseBody::write($response, ['error' => $code]);
-        $response = $response->withHeader('Content-Type','application/json')->withHeader('Cache-Control','no-store')->withHeader('Pragma','no-cache');
+        $response = CredentialResponseHeaders::applyJson($response);
         return $reason instanceof RateLimited ? $response->withHeader('Retry-After',(string)$reason->retryAfter) : $response;
     }
     private static function validCode(string $code): bool { return preg_match('/\A[a-z0-9][a-z0-9._-]{0,127}\z/D',$code) === 1; }

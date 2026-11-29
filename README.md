@@ -57,4 +57,7 @@ $maxAge = null): ResponseInterface` and `remove($response): ResponseInterface`
 replace only the configured cookie and preserve unrelated fields. Credential
 types, payload validation, expiration policy and publication compensation remain
 with the concrete transports. Invalid cookie input and response conflicts are
-reported as sanitized Auth HTTP exceptions.
+reported as sanitized Auth HTTP exceptions. Unexpected PSR-7 request or response
+failures are TransportException, not an absent or invalid client credential.
+The original exception is intentionally not chained because it may contain
+secret-bearing headers or trace arguments.

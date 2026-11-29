@@ -16,6 +16,7 @@ use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use SensitiveParameter;
+use Throwable;
 
 /** The HTTP boundary for a single host-only authentication cookie. */
 final readonly class CredentialCookie
@@ -48,6 +49,7 @@ final readonly class CredentialCookie
      * Credential-specific parsing and type checks belong to the caller.
      *
      * @throws InvalidPayloadException If the cookie cannot be read unambiguously or is empty.
+     * @throws TransportException If the request transport fails.
      */
     public function extract(#[SensitiveParameter] ServerRequestInterface $request): ?string
     {
@@ -55,6 +57,8 @@ final readonly class CredentialCookie
             $value = ServerRequestCookies::get($request, $this->name, $this->limits);
         } catch (InvalidArgumentException) {
             throw InvalidPayloadException::invalidField($this->name);
+        } catch (Throwable) {
+            throw new TransportException('Could not read authentication cookie.');
         }
 
         if ($value === '') {
@@ -90,7 +94,7 @@ final readonly class CredentialCookie
         return $this->replace($response, $cookie);
     }
 
-    /** @throws TransportException If the response contains conflicting or malformed cookie fields. */
+    /** @throws TransportException If the response contains conflicting or malformed cookie fields or cannot be updated. */
     public function remove(#[SensitiveParameter] ResponseInterface $response): ResponseInterface
     {
         return $this->replace($response, $this->definition->expire());
@@ -105,6 +109,8 @@ final readonly class CredentialCookie
         } catch (InvalidArgumentException) {
             // Do not expose response fields or credential values via the cause.
             throw new TransportException('Conflicting or malformed response cookie fields.');
+        } catch (Throwable) {
+            throw new TransportException('Could not publish authentication cookie.');
         }
     }
 }

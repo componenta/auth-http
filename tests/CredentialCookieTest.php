@@ -12,6 +12,8 @@ use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
 
 final class CredentialCookieTest extends TestCase
 {
@@ -100,5 +102,75 @@ final class CredentialCookieTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
         new CredentialCookie('__host-auth');
+    }
+    /** @return iterable<string, array{\Throwable}> */
+    public static function transportFailures(): iterable
+    {
+        yield 'runtime error' => [new \RuntimeException('synthetic-secret-marker')];
+        yield 'type error' => [new \TypeError('synthetic-secret-marker')];
+    }
+
+    #[DataProvider('transportFailures')]
+    public function testRequestTransportFailureIsNotAClientErrorAndDoesNotExposeSecrets(\Throwable $cause): void
+    {
+        $request = $this->createStub(ServerRequestInterface::class);
+        $request->method('getHeader')->willThrowException($cause);
+
+        try {
+            (new CredentialCookie('__Host-auth'))->extract($request);
+            self::fail('A transport failure must not become an absent credential.');
+        } catch (TransportException $failure) {
+            self::assertSame('Could not read authentication cookie.', $failure->getMessage());
+            self::assertNull($failure->getPrevious());
+        }
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function responseFailures(): iterable
+    {
+        foreach (['store', 'remove'] as $operation) {
+            foreach (['getHeader', 'withHeader'] as $method) {
+                yield $operation . ' ' . $method => [$operation, $method];
+            }
+        }
+    }
+
+    #[DataProvider('responseFailures')]
+    public function testResponseTransportFailureDoesNotExposeCredentialOrCause(string $operation, string $method): void
+    {
+        $cookie = new CredentialCookie('__Host-auth');
+        $response = $this->createStub(ResponseInterface::class);
+        if ($method === 'getHeader') {
+            $response->method('getHeader')->willThrowException(new \RuntimeException('synthetic-secret-marker'));
+        } else {
+            $response->method('getHeader')->willReturn([]);
+            $response->method('withHeader')->willThrowException(new \RuntimeException('synthetic-secret-marker'));
+        }
+        $previous = ini_set('zend.exception_ignore_args', '0');
+        self::assertNotFalse($previous);
+
+        try {
+            try {
+                if ($operation === 'store') {
+                    $cookie->store($response, 'synthetic-secret-marker');
+                } else {
+                    $cookie->remove($response);
+                }
+                self::fail('A failed response transport must not report success.');
+            } catch (TransportException $failure) {
+                self::assertSame('Could not publish authentication cookie.', $failure->getMessage());
+                self::assertNull($failure->getPrevious());
+                self::assertStringNotContainsString('synthetic-secret-marker', $failure->getTraceAsString());
+                $frames = array_values(array_filter($failure->getTrace(), static fn(array $frame): bool =>
+                    ($frame['class'] ?? null) === CredentialCookie::class && $frame['function'] === $operation));
+                self::assertCount(1, $frames);
+                self::assertInstanceOf(\SensitiveParameterValue::class, $frames[0]['args'][0]);
+                if ($operation === 'store') {
+                    self::assertInstanceOf(\SensitiveParameterValue::class, $frames[0]['args'][1]);
+                }
+            }
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous);
+        }
     }
 }

@@ -17,6 +17,107 @@ use Psr\Http\Message\ServerRequestInterface;
 
 final class CredentialTransportStateTest extends TestCase
 {
+    public function testOnlyLatestValidationInEachScopeRunsAfterStorageAndHeaders(): void
+    {
+        $state = new CredentialTransportState();
+        $events = [];
+        $storage = $this->createStub(PayloadStorageInterface::class);
+        $storage->method('store')->willReturnCallback(
+            static function (ServerRequestInterface $request, ResponseInterface $response, object $payload) use (&$events): ResponseInterface {
+                self::assertInstanceOf(HeaderPayloadFixture::class, $payload);
+                $events[] = 'store ' . $payload->value;
+                return $response->withHeader('X-Credential', $payload->value);
+            },
+        );
+        $state->queue($storage, new HeaderPayloadFixture('old'), static function (): void {
+            self::fail('A superseded assertion must not run.');
+        }, 'session');
+        $state->queue($storage, new HeaderPayloadFixture('independent'), static function () use (&$events): void {
+            $events[] = 'validate independent';
+        });
+        $state->queue($storage, new HeaderPayloadFixture('new'), static function () use (&$events): void {
+            $events[] = 'validate new';
+        }, 'session');
+        $state->onDiscard(static function (): void { self::fail('Successful publication must not compensate.'); });
+        $response = new class(static function () use (&$events): void { $events[] = 'headers'; }) extends Response {
+            public function __construct(private \Closure $record) { parent::__construct(); }
+            public function withHeader($name, $value): ResponseInterface
+            {
+                if ($name === 'Pragma') ($this->record)();
+                return parent::withHeader($name, $value);
+            }
+        };
+
+        $published = $state->apply(new ServerRequest('GET', '/'), $response);
+
+        self::assertSame(['store old', 'store independent', 'store new', 'headers', 'validate independent', 'validate new'], $events);
+        self::assertSame('new', $published->getHeaderLine('X-Credential'));
+        self::assertTrue($state->empty);
+    }
+
+    public function testCheckpointRemovesOnlyItsOwnPublicationAssertion(): void
+    {
+        $state = new CredentialTransportState();
+        $storage = new HeaderStorageFixture();
+        $validated = [];
+        $state->queue($storage, new HeaderPayloadFixture('outer'), static function () use (&$validated): void {
+            $validated[] = 'outer';
+        }, 'session');
+        $rollback = $state->checkpoint(terminal: true);
+        $state->queue($storage, new HeaderPayloadFixture('inner'), static function (): void {
+            self::fail('Rolled-back validation must not run.');
+        }, 'session');
+        $rollback();
+        $response = $state->apply(new ServerRequest('GET', '/'), new Response());
+
+        self::assertSame(['outer'], $validated);
+        self::assertSame('outer', $response->getHeaderLine('X-Credential'));
+        self::assertTrue($state->empty);
+    }
+
+    public function testValidationFailureCompensatesAllStagedCredentialsExactlyOnce(): void
+    {
+        $state = new CredentialTransportState();
+        $storage = new HeaderStorageFixture();
+        $failure = new \RuntimeException('Stale credential.');
+        $discarded = [];
+        $state->queue($storage, new HeaderPayloadFixture('first'), static function () use ($failure): void { throw $failure; });
+        $state->onDiscard(static function () use (&$discarded): void { $discarded[] = 'first'; });
+        $state->queue($storage, new HeaderPayloadFixture('second'), static function (): void { self::fail('Validation must stop after failure.'); });
+        $state->onDiscard(static function () use (&$discarded): void { $discarded[] = 'second'; });
+        $original = new Response();
+
+        try {
+            $state->apply(new ServerRequest('GET', '/'), $original);
+            self::fail('A stale credential must abort publication.');
+        } catch (\RuntimeException $exception) {
+            self::assertSame($failure, $exception);
+        }
+
+        self::assertSame(['second', 'first'], $discarded);
+        self::assertFalse($original->hasHeader('X-Credential'));
+        self::assertTrue($state->empty);
+        $state->discardQueued();
+        self::assertSame(['second', 'first'], $discarded);
+    }
+
+    public function testClearDuringValidationCancelsTheBatchAndSkipsLaterAssertions(): void
+    {
+        $state = new CredentialTransportState();
+        $storage = new HeaderStorageFixture();
+        $discarded = 0;
+        $state->queue($storage, new HeaderPayloadFixture('first'), static function () use ($state, $storage): void {
+            $state->clear($storage);
+        });
+        $state->queue($storage, new HeaderPayloadFixture('second'), static function (): void { self::fail('Cancelled validation must not run.'); });
+        $state->onDiscard(static function () use (&$discarded): void { ++$discarded; });
+        $response = $state->apply(new ServerRequest('GET', '/'), new Response());
+
+        self::assertSame(1, $discarded);
+        self::assertFalse($response->hasHeader('X-Credential'));
+        self::assertTrue($state->cleared);
+    }
+
     public function testClearFromRemovalIncludesTheNewlyRegisteredTransport(): void
     {
         $state = new CredentialTransportState();

@@ -109,3 +109,13 @@ Explicit replacement uses terminal cancellation of the pending queue. Work
 registered by compensation callbacks cannot survive the replacement or a failed
 replacement cleanup. An already active publication batch remains owned by its
 original apply operation.
+
+Queued payloads may supply a completion assertion (a closure that throws on
+failure) and an optional validation scope. Assertions run after all staged
+response mutations and cache headers, before compensation is released. The
+last queued assertion in each scope replaces earlier assertions of that scope;
+assertions without a scope remain independent. Rollback removes assertions
+with their payloads. A failure aborts the batch and compensates unpublished
+credentials, while terminal clear remains authoritative and skips later checks.
+Assertions must not publish a response or leave additional pending work.
+This checks the response-preparation boundary, not the later network emission.

@@ -8,7 +8,7 @@ final class CredentialTransportState
 {
     /** @var array<int, PayloadStorageInterface> */
     private array $storages = [];
-    /** @var array<int, array{storage: PayloadStorageInterface, payload: object}> */
+    /** @var array<int, array{storage: PayloadStorageInterface, payload: object, validation: (\Closure(): void)|null, scope: string|null}> */
     private array $queued = [];
     /** @var array<int, \Closure(): void> */
     private array $discardCallbacks = [];
@@ -30,10 +30,32 @@ final class CredentialTransportState
         ];
     }
     public function register(#[\SensitiveParameter] PayloadStorageInterface $storage): void { $this->storages[spl_object_id($storage)] = $storage; }
-    public function queue(#[\SensitiveParameter] PayloadStorageInterface $storage, #[\SensitiveParameter] object $payload): void
-    {
+    /**
+     * Stage a payload and an optional assertion of its validity at response
+     * completion. The assertion must throw on failure. When several queued
+     * assertions share a non-null scope, only the last one is evaluated.
+     * Pending rollback removes assertions together with their payloads.
+     *
+     * @param (\Closure(): void)|null $validation
+     */
+    public function queue(
+        #[\SensitiveParameter] PayloadStorageInterface $storage,
+        #[\SensitiveParameter] object $payload,
+        #[\SensitiveParameter] ?\Closure $validation = null,
+        ?string $validationScope = null,
+    ): void {
+        if ($validationScope !== null && ($validation === null || $validationScope === '')) {
+            throw new \InvalidArgumentException('A publication validation scope requires an assertion and a non-empty name.');
+        }
         $this->register($storage);
-        if (!$this->clear && !$this->discardingPublication) $this->queued[++$this->lastRegistrationId] = ['storage' => $storage, 'payload' => $payload];
+        if (!$this->clear && !$this->discardingPublication) {
+            $this->queued[++$this->lastRegistrationId] = [
+                'storage' => $storage,
+                'payload' => $payload,
+                'validation' => $validation,
+                'scope' => $validationScope,
+            ];
+        }
     }
     public function onDiscard(#[\SensitiveParameter] \Closure $callback): void
     {
@@ -153,11 +175,23 @@ final class CredentialTransportState
         $this->queued = [];
         $this->discardCallbacks = [];
         try {
-            foreach ($queued as $entry) {
+            $validations = [];
+            foreach ($queued as $id => $entry) {
                 $response = $entry['storage']->store($request, $response, $entry['payload']);
                 if ($this->cleared) break;
+                if ($entry['validation'] !== null) {
+                    $key = $entry['scope'] === null ? $id : 'scope:' . $entry['scope'];
+                    // Replacing a scoped assertion also moves it to the end
+                    // of the validation order, matching publication order.
+                    unset($validations[$key]);
+                    $validations[$key] = $entry['validation'];
+                }
             }
             if (!$this->cleared) $response = CredentialResponseHeaders::apply($response);
+            foreach ($validations as $validate) {
+                if ($this->cleared) break;
+                $validate();
+            }
             if (!$this->cleared && ($this->queued !== [] || $this->discardCallbacks !== [])) {
                 throw new TransportException('Credential work was registered during publication.');
             }

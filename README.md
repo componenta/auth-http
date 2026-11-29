@@ -85,3 +85,11 @@ credential when an error handler returns a response to the outer owner. Existing
 outer work remains pending; if the exception propagates to the owner, that owner
 also rolls back its own scope. Terminal rollback compensates reentrant work from
 cleanup immediately, unlike an ordinary candidate checkpoint.
+
+Authentication candidate rollback and denial use terminal compensation. Work
+registered by cleanup callbacks in a failed candidate or rejected authentication
+is compensated immediately rather than published by a later successful candidate.
+Ordinary `discardQueued()` still cancels one snapshot; use
+`discardQueued(terminal: true)` to also compensate reentrant registrations.
+Calling `apply()` from any compensation callback is rejected, so an outer batch
+cannot be accidentally published by a nested rollback.

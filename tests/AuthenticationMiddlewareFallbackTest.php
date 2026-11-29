@@ -97,6 +97,54 @@ final class AuthenticationMiddlewareFallbackTest extends TestCase
         foreach (['hard denial', 'exhausted fallback', 'mismatched identity'] as $outcome) yield $outcome => [$outcome];
     }
 
+    /** @return iterable<string, array{string, bool}> */
+    public static function cleanupRegistrations(): iterable
+    {
+        yield 'hard denial' => ['hard denial', false];
+        yield 'exhausted fallback' => ['exhausted fallback', false];
+        yield 'mismatched identity' => ['mismatched identity', false];
+        yield 'accepted fallback' => ['accepted fallback', true];
+    }
+
+    #[DataProvider('cleanupRegistrations')]
+    public function testCleanupOfFailedCandidateCannotPublishNewCredentials(string $outcome, bool $accept): void
+    {
+        $observed = new FallbackObservation();
+        $identity = $this->identity();
+
+        $response = $this->processNested($observed, $identity,
+            function (int $candidate, CredentialTransportState $state) use ($observed, $identity, $outcome, $accept): AuthenticationResult {
+                if ($candidate === 0 && $outcome !== 'hard denial') {
+                    $state->onDiscard(function () use ($state, $observed): void {
+                        $observed->discarded[] = 'first';
+                        $this->tentative($state, $observed, 'late-first');
+                    });
+                    return new AuthenticationResult(new InvalidCredentials(), continueOnFailure: true);
+                }
+                if ($accept) return $this->accepted($identity);
+                $state->onDiscard(function () use ($state, $observed): void {
+                    $observed->discarded[] = 'last';
+                    $this->tentative($state, $observed, 'late-last');
+                });
+                return $outcome === 'mismatched identity'
+                    ? $this->accepted($this->identity('018f6d5d-3f7a-7a9b-8c2f-123456789abd'))
+                    : new AuthenticationResult(new InvalidCredentials(), continueOnFailure: $outcome === 'exhausted fallback');
+            },
+        );
+
+        $expected = match ($outcome) {
+            'accepted fallback' => ['first', 'late-first'],
+            'hard denial' => ['last', 'late-last', 'outer'],
+            default => ['first', 'late-first', 'last', 'late-last', 'outer'],
+        };
+        self::assertSame($expected, $observed->discarded);
+        self::assertSame($accept, $observed->session->active);
+        self::assertSame($accept ? 'outer' : '', $response->getHeaderLine('X-Outer-Credential'));
+        self::assertFalse($response->hasHeader('X-Late-first-Credential'));
+        self::assertFalse($response->hasHeader('X-Late-last-Credential'));
+        self::assertTrue($observed->transport?->empty);
+    }
+
     public function testOwnerCompensatesAllRemainingWorkWhenLaterCandidateThrows(): void
     {
         $observed = new FallbackObservation();

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Componenta\Auth\Http\Tests;
 
 use Componenta\Auth\Http\CredentialTransportState;
+use Componenta\Auth\Http\Exception\TransportException;
 use Componenta\Auth\Http\PayloadStorageInterface;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
@@ -166,6 +167,40 @@ final class CredentialTransportCheckpointTest extends TestCase
         $response = $state->apply(new ServerRequest('GET', '/'), new Response());
 
         self::assertSame(['failed', 'late'], $discarded);
+        self::assertSame(['outer'], $response->getHeader('X-Credential'));
+        self::assertTrue($state->empty);
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function rollbackModes(): iterable
+    {
+        yield 'ordinary rollback' => [false];
+        yield 'terminal rollback' => [true];
+    }
+
+    #[DataProvider('rollbackModes')]
+    public function testCompensationCannotPublishAnOuterCredentialBatch(bool $terminal): void
+    {
+        $state = new CredentialTransportState();
+        $discarded = [];
+        $this->register($state, $discarded, 'outer');
+        $rollback = $state->checkpoint(terminal: $terminal);
+        $request = new ServerRequest('GET', '/');
+        $state->onDiscard(static function () use ($state, $request): void {
+            $state->apply($request, new Response());
+        });
+        $state->onDiscard(static function () use (&$discarded): void { $discarded[] = 'later'; });
+
+        try {
+            $rollback();
+            self::fail('A rollback callback must not publish pending credentials.');
+        } catch (TransportException $failure) {
+            self::assertSame('Credential publication is not allowed during compensation.', $failure->getMessage());
+        }
+
+        $response = $state->apply($request, new Response());
+
+        self::assertSame(['later'], $discarded);
         self::assertSame(['outer'], $response->getHeader('X-Credential'));
         self::assertTrue($state->empty);
     }

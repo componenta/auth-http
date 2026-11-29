@@ -80,7 +80,7 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
             );
 
             foreach ($payloads as $payload) {
-                $rollbackCandidate = $transportState->checkpoint();
+                $rollbackCandidate = $transportState->checkpoint(terminal: true);
                 $candidate = $this->authenticator->attempt(
                     $payload,
                     new Context([
@@ -109,15 +109,14 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
                 && $existingIdentity instanceof IdentityInterface
                 && !$result->subject->uuid->equals($existingIdentity->uuid)
             ) {
-                $transportState->discardQueued();
                 $result = new AuthenticationResult(new InvalidCredentials());
             }
 
             if ($result->subject instanceof DeniedReasonInterface) {
-                $transportState->discardQueued();
+                $transportState->discardQueued(terminal: true);
             } elseif ($result->transportPayload !== null) {
                 if ($this->storage === null) {
-                    $transportState->discardQueued();
+                    $transportState->discardQueued(terminal: true);
 
                     throw new \LogicException(
                         'Authentication credential mutation requires a PayloadStorageInterface before downstream execution.',

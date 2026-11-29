@@ -16,6 +16,7 @@ final class CredentialTransportState
     private bool $clear = false;
     private bool $applying = false;
     private bool $discardingPublication = false;
+    private bool $compensating = false;
     public bool $empty { get => !$this->clear && $this->queued === [] && $this->discardCallbacks === []; }
     public bool $cleared { get => $this->clear; }
     /** @return array{storages:string, queued:string, discardCallbacks:string, cleared:bool} */
@@ -60,9 +61,11 @@ final class CredentialTransportState
             else $this->discardAfter($watermark);
         };
     }
-    public function discardQueued(): void
+    /** Cancel pending work; terminal cancellation also compensates new registrations from callbacks. */
+    public function discardQueued(bool $terminal = false): void
     {
-        $this->discardAfter(0);
+        if ($terminal) $this->discardUnpublished();
+        else $this->discardAfter(0);
     }
     private function discardAfter(int $watermark): void
     {
@@ -77,8 +80,14 @@ final class CredentialTransportState
         }
         // Detach all selected work before callbacks can queue or cancel more work.
         $failure = null;
-        foreach (array_reverse($callbacks) as $callback) {
-            try { $callback(); } catch (\Throwable $exception) { $failure ??= $exception; }
+        $previous = $this->compensating;
+        $this->compensating = true;
+        try {
+            foreach (array_reverse($callbacks) as $callback) {
+                try { $callback(); } catch (\Throwable $exception) { $failure ??= $exception; }
+            }
+        } finally {
+            $this->compensating = $previous;
         }
         if ($failure !== null) throw $failure;
     }
@@ -104,6 +113,9 @@ final class CredentialTransportState
     ): ResponseInterface {
         if ($this->applying) {
             throw new TransportException('Credential publication is already in progress.');
+        }
+        if ($this->compensating) {
+            throw new TransportException('Credential publication is not allowed during compensation.');
         }
         $this->applying = true;
         try {

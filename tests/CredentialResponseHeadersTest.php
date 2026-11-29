@@ -7,6 +7,7 @@ namespace Componenta\Auth\Http\Tests;
 use Componenta\Auth\Http\CredentialResponseHeaders;
 use Componenta\Auth\Http\Exception\TransportException;
 use Nyholm\Psr7\Response;
+use Nyholm\Psr7\Stream;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
@@ -25,13 +26,14 @@ final class CredentialResponseHeadersTest extends TestCase
     public function testPolicyPreservesOriginalResponseAndUnrelatedFields(string $method, string $contentType): void
     {
         $cookie = '__Host-auth=synthetic; Path=/; Secure; HttpOnly';
+        $body = Stream::create($method === 'applyEmpty' ? '' : 'original body');
         $original = new Response(200, [
             'Set-Cookie' => $cookie,
             'Content-Type' => 'text/plain',
             'Cache-Control' => 'public',
             'Pragma' => 'old',
             'X-Other' => 'keep',
-        ]);
+        ], $body);
 
         $updated = CredentialResponseHeaders::$method($original);
 
@@ -42,7 +44,8 @@ final class CredentialResponseHeadersTest extends TestCase
         self::assertSame([$cookie], $updated->getHeader('Set-Cookie'));
         self::assertSame('keep', $updated->getHeaderLine('X-Other'));
         self::assertSame(200, $updated->getStatusCode());
-        self::assertSame($original->getBody(), $updated->getBody());
+        self::assertSame($body, $updated->getBody());
+        self::assertSame($method === 'applyEmpty' ? '' : 'original body', (string) $updated->getBody());
         self::assertSame('public', $original->getHeaderLine('Cache-Control'));
         self::assertSame('old', $original->getHeaderLine('Pragma'));
         self::assertSame('text/plain', $original->getHeaderLine('Content-Type'));

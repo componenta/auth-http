@@ -46,3 +46,15 @@ not change headers or own the stream. Encoding and write failures raise a
 sanitized RuntimeException without retaining potentially secret-bearing
 exceptions. A failed response must be discarded and its credential publication
 compensated by the calling mechanism.
+
+## Credential cookies
+
+`CredentialCookie` owns the shared host-only, Secure, HttpOnly cookie policy.
+Construct it with a `__Host-` name, SameSite policy and optional header limits.
+`extract($request): ?string` reads one nonempty logical value and rejects
+ambiguous or malformed input. `store($response, $value, $expiresAt = null,
+$maxAge = null): ResponseInterface` and `remove($response): ResponseInterface`
+replace only the configured cookie and preserve unrelated fields. Credential
+types, payload validation, expiration policy and publication compensation remain
+with the concrete transports. Invalid cookie input and response conflicts are
+reported as sanitized Auth HTTP exceptions.

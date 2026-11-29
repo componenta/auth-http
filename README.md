@@ -104,3 +104,8 @@ present. Any exception in that scope compensates new work before returning to
 an outer error handler. Successful pass-through still leaves queued work with
 the existing owner; no transport state is allocated for a pass-through request
 that had none.
+
+Explicit replacement uses terminal cancellation of the pending queue. Work
+registered by compensation callbacks cannot survive the replacement or a failed
+replacement cleanup. An already active publication batch remains owned by its
+original apply operation.

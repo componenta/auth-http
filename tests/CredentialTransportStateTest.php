@@ -285,6 +285,52 @@ final class CredentialTransportStateTest extends TestCase
         self::assertTrue($state->empty);
     }
 
+    /** @return iterable<string, array{bool}> */
+    public static function replacementCompensationFailures(): iterable
+    {
+        yield 'successful cleanup' => [false];
+        yield 'failing cleanup' => [true];
+    }
+
+    #[DataProvider('replacementCompensationFailures')]
+    public function testReplacementCompensatesReentrantWorkBeforePublishing(bool $cleanupFails): void
+    {
+        $state = new CredentialTransportState();
+        $storage = new HeaderStorageFixture();
+        $late = $this->createMock(PayloadStorageInterface::class);
+        $late->expects(self::never())->method('store');
+        $failure = new \RuntimeException('Replacement cleanup failed.');
+        $discarded = [];
+        $state->queue($storage, new HeaderPayloadFixture('previous'));
+        $state->onDiscard(static function () use ($state, $late, $failure, $cleanupFails, &$discarded): void {
+            $discarded[] = 'previous';
+            $state->queue($late, new HeaderPayloadFixture('late'));
+            $state->onDiscard(static function () use (&$discarded): void { $discarded[] = 'late'; });
+            if ($cleanupFails) {
+                throw $failure;
+            }
+        });
+        $request = (new ServerRequest('GET', '/'))->withAttribute(CredentialTransportState::class, $state);
+        $response = new Response();
+
+        try {
+            $response = (new ReplacingPayloadStorage($storage))->store(
+                $request, $response, new HeaderPayloadFixture('replacement'),
+            );
+            self::assertFalse($cleanupFails, 'A failed cleanup must prevent replacement.');
+        } catch (\RuntimeException $observed) {
+            self::assertTrue($cleanupFails);
+            self::assertSame($failure, $observed);
+        }
+
+        self::assertSame(['previous', 'late'], $discarded);
+        self::assertTrue($state->empty);
+        $published = $state->apply($request, $response);
+        self::assertSame($cleanupFails ? '' : 'replacement', $published->getHeaderLine('X-Credential'));
+        $state->discardQueued();
+        self::assertSame(['previous', 'late'], $discarded);
+    }
+
     public function testFailedQueuedReplacementCompensatesEachCredentialOnceInReverseOrder(): void
     {
         $state = new CredentialTransportState();

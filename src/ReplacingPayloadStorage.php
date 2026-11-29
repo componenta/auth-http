@@ -13,7 +13,7 @@ final readonly class ReplacingPayloadStorage implements PayloadStorageInterface
     ): ResponseInterface
     {
         $state = $request->getAttribute(CredentialTransportState::class);
-        if ($state instanceof CredentialTransportState) $state->discardQueued();
+        if ($state instanceof CredentialTransportState) $state->discardQueued(terminal: true);
         return $this->storage->store($request, $this->storage->remove($request, $response), $payload);
     }
     public function remove(

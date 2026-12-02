@@ -60,4 +60,20 @@ final class DeniedResponseFactoryTest extends TestCase
 
         new DeniedResponseFactory(new Psr17Factory(), ['unauthorized' => 200]);
     }
+
+    /** @return iterable<string, array{mixed}> */
+    public static function nonIntegerStatuses(): iterable
+    {
+        yield 'numeric string' => ['403'];
+        yield 'integral float' => [403.0];
+    }
+
+    #[DataProvider('nonIntegerStatuses')]
+    public function testRejectsNonIntegerStatusDuringConfiguration(mixed $status): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid denial status mapping.');
+
+        new DeniedResponseFactory(new Psr17Factory(), ['unauthorized' => $status]);
+    }
 }

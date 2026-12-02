@@ -49,7 +49,9 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
         $rollbackScope = $transportState?->checkpoint(terminal: true);
 
         try {
-            if ($transportState?->cleared === true) {
+            // Extraction can change the shared state carried by the request.
+            $clearedBeforeExtraction = $transportState?->cleared;
+            if ($transportState !== null && $clearedBeforeExtraction === true) {
                 return $handler->handle($this->clearedRequest($request, $transportState));
             }
 
@@ -100,7 +102,9 @@ final readonly class AuthenticationMiddleware implements MiddlewareInterface
                 );
                 $result = $candidate;
 
-                if ($transportState->cleared) {
+                /** @var bool $clearedAfterAttempt The authenticator can clear the shared state through its context. */
+                $clearedAfterAttempt = $transportState->cleared;
+                if ($clearedAfterAttempt) {
                     $result = new AuthenticationResult(new InvalidCredentials());
                     break;
                 }

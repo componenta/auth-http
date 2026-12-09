@@ -29,12 +29,6 @@
             "Componenta\\Auth\\Http\\Tests\\": "tests/"
         }
     },
-    "repositories": [
-        {
-            "type": "vcs",
-            "url": "https://github.com/componenta/auth.git"
-        }
-    ],
     "minimum-stability": "stable",
     "prefer-stable": true,
     "extra": {

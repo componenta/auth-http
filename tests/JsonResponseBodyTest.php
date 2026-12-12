@@ -9,12 +9,72 @@ use Nyholm\Psr7\Response;
 use Nyholm\Psr7\Stream;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 use RuntimeException;
 
 final class JsonResponseBodyTest extends TestCase
 {
+    public function testCreateWritesThePayloadAndAppliesJsonHeadersToTheFactoryResponse(): void
+    {
+        $responses = $this->createMock(ResponseFactoryInterface::class);
+        $responses->expects(self::once())->method('createResponse')->with(422)->willReturn(
+            new Response(422, [
+                'X-Request-Id' => 'kept',
+                'Content-Type' => 'text/html',
+                'Cache-Control' => 'public',
+                'Pragma' => 'cache',
+            ]),
+        );
+
+        $response = JsonResponseBody::create($responses, 422, ['errors' => ['field' => ['a/b', 'å']]]);
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertSame('{"errors":{"field":["a\/b","\u00e5"]}}', (string) $response->getBody());
+        self::assertSame('application/json', $response->getHeaderLine('Content-Type'));
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+        self::assertSame('no-cache', $response->getHeaderLine('Pragma'));
+        self::assertSame('kept', $response->getHeaderLine('X-Request-Id'));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function creationFailures(): iterable
+    {
+        yield 'encoding' => ["\xff", 'Could not encode authentication response.'];
+        yield 'writing' => ['synthetic-secret-marker', 'Could not write a complete authentication response.'];
+    }
+
+    #[DataProvider('creationFailures')]
+    public function testCreateDiscardsFailedResponsesAndRedactsArguments(string $token, string $message): void
+    {
+        $stream = $this->createStub(StreamInterface::class);
+        $stream->method('isWritable')->willReturn(true);
+        $stream->method('write')->willThrowException(new RuntimeException('synthetic-secret-marker'));
+        $response = $this->createMock(ResponseInterface::class);
+        $response->method('getBody')->willReturn($stream);
+        $response->expects(self::never())->method('withHeader');
+        $responses = $this->createStub(ResponseFactoryInterface::class);
+        $responses->method('createResponse')->willReturn($response);
+
+        $previous = ini_set('zend.exception_ignore_args', '0');
+        self::assertNotFalse($previous);
+        try {
+            JsonResponseBody::create($responses, 200, ['token' => $token]);
+            self::fail('Expected publication failure.');
+        } catch (RuntimeException $failure) {
+            self::assertSame($message, $failure->getMessage());
+            self::assertNull($failure->getPrevious());
+            $frame = array_find($failure->getTrace(), static fn (array $frame): bool =>
+                ($frame['class'] ?? null) === JsonResponseBody::class && $frame['function'] === 'create');
+            self::assertNotNull($frame);
+            self::assertInstanceOf(\SensitiveParameterValue::class, $frame['args'][0]);
+            self::assertInstanceOf(\SensitiveParameterValue::class, $frame['args'][2]);
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous);
+        }
+    }
+
     /** @return iterable<string, array{int}> */
     public static function writeSizes(): iterable
     {

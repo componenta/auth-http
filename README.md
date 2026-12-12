@@ -39,6 +39,12 @@ without invoking them.
 
 ## JSON response bodies
 
+`JsonResponseBody::create($responses, $status, $payload)` creates a response
+with the supplied PSR-17 factory, writes the complete JSON body and then sets
+`Content-Type: application/json`, `Cache-Control: no-store` and `Pragma: no-cache`.
+Other headers from the factory are preserved. The caller can add headers such
+as `Retry-After` to the returned response.
+
 `JsonResponseBody::write(ResponseInterface $response, array $payload): void` is
 shared by authentication mechanisms. It uses JSON_THROW_ON_ERROR and
 componenta/stream-writer to complete the body at its current position. It does

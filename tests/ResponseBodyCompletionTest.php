@@ -42,6 +42,7 @@ final class ResponseBodyCompletionTest extends TestCase
         );
         self::assertSame('application/json', $response->getHeaderLine('Content-Type'));
         self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+        self::assertSame('no-cache', $response->getHeaderLine('Pragma'));
     }
 
     /** @return iterable<string, array{string, int}> */

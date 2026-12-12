@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\Auth\Http\Tests;
 
+use Componenta\Auth\Denied\RateLimited;
 use Componenta\Auth\Denied\Unauthorized;
 use Componenta\Auth\DeniedReasonInterface;
 use Componenta\Auth\Http\DeniedResponseFactory;
@@ -13,6 +14,20 @@ use PHPUnit\Framework\TestCase;
 
 final class DeniedResponseFactoryTest extends TestCase
 {
+    public function testRateLimitedDenialPreservesRetryAfterAndJsonHeaders(): void
+    {
+        $factory = new DeniedResponseFactory(new Psr17Factory(), ['rate_limited' => 429]);
+
+        $response = $factory->create(new RateLimited(37));
+
+        self::assertSame(429, $response->getStatusCode());
+        self::assertSame('{"error":"rate_limited"}', (string) $response->getBody());
+        self::assertSame('37', $response->getHeaderLine('Retry-After'));
+        self::assertSame('application/json', $response->getHeaderLine('Content-Type'));
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+        self::assertSame('no-cache', $response->getHeaderLine('Pragma'));
+    }
+
     /** @return iterable<string, array{string}> */
     public static function denialCodes(): iterable
     {

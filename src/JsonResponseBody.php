@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Componenta\Auth\Http;
 
 use Componenta\Stdlib\StreamWriter;
+use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
 use SensitiveParameter;
@@ -14,6 +15,21 @@ use Throwable;
 final class JsonResponseBody
 {
     private function __construct() {}
+
+    /**
+     * @param array<string, mixed> $payload
+     * @throws RuntimeException If encoding, writing or setting headers fails.
+     */
+    public static function create(
+        #[SensitiveParameter] ResponseFactoryInterface $responses,
+        int $status,
+        #[SensitiveParameter] array $payload,
+    ): ResponseInterface {
+        $response = $responses->createResponse($status);
+        self::write($response, $payload);
+
+        return CredentialResponseHeaders::applyJson($response);
+    }
 
     /**
      * Writes the JSON bytes at the current stream position. Does not change

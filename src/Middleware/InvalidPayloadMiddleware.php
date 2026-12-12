@@ -3,7 +3,6 @@ declare(strict_types=1);
 namespace Componenta\Auth\Http\Middleware;
 use Componenta\Auth\Http\Exception\InvalidPayloadException;
 use Componenta\Auth\Http\JsonResponseBody;
-use Componenta\Auth\Http\CredentialResponseHeaders;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -19,9 +18,10 @@ final readonly class InvalidPayloadMiddleware implements MiddlewareInterface
     {
         try { return $handler->handle($request); }
         catch (InvalidPayloadException $e) {
-            $response=$this->responseFactory->createResponse(400);
-            JsonResponseBody::write($response, ['error'=>'invalid_payload','field'=>$e->field]);
-            return CredentialResponseHeaders::applyJson($response);
+            return JsonResponseBody::create($this->responseFactory, 400, [
+                'error' => 'invalid_payload',
+                'field' => $e->field,
+            ]);
         }
     }
 }

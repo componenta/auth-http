@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\Auth\Http\Tests;
 
+use Componenta\Auth\Denied\DeniedReason;
 use Componenta\Auth\Denied\RateLimited;
 use Componenta\Auth\Denied\Unauthorized;
 use Componenta\Auth\DeniedReasonInterface;
@@ -40,9 +41,7 @@ final class DeniedResponseFactoryTest extends TestCase
     #[DataProvider('denialCodes')]
     public function testEveryValidCodeCanHaveACustomStatus(string $code): void
     {
-        $reason = new readonly class($code) implements DeniedReasonInterface {
-            public function __construct(public string $code, public array $attributes = []) {}
-        };
+        $reason = new DeniedReason($code);
         $factory = new DeniedResponseFactory(new Psr17Factory(), [$code => 429]);
 
         $response = $factory->create($reason);
@@ -52,6 +51,23 @@ final class DeniedResponseFactoryTest extends TestCase
             ['error' => $code],
             json_decode((string) $response->getBody(), true, flags: JSON_THROW_ON_ERROR),
         );
+    }
+
+    public function testStatusAndBodyUseTheSameDenialCodeSnapshot(): void
+    {
+        $reason = new class implements DeniedReasonInterface {
+            public array $attributes = [];
+            private int $reads = 0;
+            public string $code {
+                get => ++$this->reads === 1 ? 'unavailable' : 'retry';
+            }
+        };
+        $factory = new DeniedResponseFactory(new Psr17Factory(), ['unavailable' => 503, 'retry' => 429]);
+
+        $response = $factory->create($reason);
+
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame('{"error":"unavailable"}', (string) $response->getBody());
     }
 
     public function testMappedStatusRemainsValidatedWhenInputReferenceChanges(): void

@@ -1,13 +1,17 @@
 # Componenta Auth HTTP
 
-PSR-7/PSR-15 integration for Componenta Auth 4.
+PSR-7/PSR-15 integration for Componenta Auth.
 
-Version 2 requires `componenta/auth ^4.0.0` and `componenta/identity ^1.1.1`.
+Version 2 uses `componenta/auth`, `componenta/identity` and `componenta/http`.
 
 Owns HTTP payload extraction/storage, request-scoped credential publication,
 generic authentication middleware and denial responses. Concrete authentication
 mechanisms such as sessions, OTP, password, remember-me and JWT live in their
 own packages.
+
+`DeniedResponseFactory` reads the public denial code once. The same validated
+value determines the status mapping and the JSON error field. Invalid codes
+are replaced with `authentication_denied`.
 
 ## Credential publication lifecycle
 

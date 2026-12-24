@@ -28,7 +28,10 @@ final readonly class DeniedResponseFactory implements DeniedResponseFactoryInter
     }
     public function create(#[\SensitiveParameter] DeniedReasonInterface $reason): ResponseInterface
     {
-        $code = self::validCode($reason->code) ? $reason->code : self::FALLBACK_CODE;
+        $code = $reason->code;
+        if (!self::validCode($code)) {
+            $code = self::FALLBACK_CODE;
+        }
         $response = JsonResponseBody::create(
             $this->responseFactory,
             $this->statusMap[$code] ?? $this->defaultStatus,

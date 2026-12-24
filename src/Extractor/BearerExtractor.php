@@ -4,12 +4,15 @@ namespace Componenta\Auth\Http\Extractor;
 use Componenta\Auth\Http\BearerCredential;
 use Componenta\Auth\Http\Exception\InvalidPayloadException;
 use Componenta\Auth\Http\PayloadExtractorInterface;
+use Componenta\Http\HttpToken;
 use Psr\Http\Message\ServerRequestInterface;
 final readonly class BearerExtractor implements PayloadExtractorInterface
 {
     public function __construct(public string $header = 'Authorization')
     {
-        if (preg_match('/\A[!#$%&\'\*+.^_\x60|~0-9A-Za-z-]+\z/D',$header) !== 1) throw new \InvalidArgumentException('Bearer header name is invalid.');
+        if (!HttpToken::isValid($header)) {
+            throw new \InvalidArgumentException('Bearer header name is invalid.');
+        }
     }
     public function extract(#[\SensitiveParameter] ServerRequestInterface $request): ?object
     {

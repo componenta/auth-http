@@ -25,6 +25,20 @@ use Psr\Http\Server\RequestHandlerInterface;
 
 final class SmokeTest extends TestCase
 {
+    public function testBearerExtractorSupportsCustomHttpFieldNames(): void
+    {
+        $extractor = new BearerExtractor('X-App+Auth');
+        $request = (new ServerRequest('GET', '/'))->withHeader('x-app+auth', 'Bearer abc.DEF');
+
+        self::assertNotNull($extractor->extract($request));
+    }
+
+    public function testBearerExtractorRejectsNonTokenHeaderNames(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new BearerExtractor(' X-App-Auth');
+    }
+
     public function testBearerExtractorRedactsCredential(): void
     {
         $payload = (new BearerExtractor())->extract(

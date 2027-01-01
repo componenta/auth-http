@@ -15,6 +15,7 @@ final readonly class DeniedResponseFactory implements DeniedResponseFactoryInter
         private ResponseFactoryInterface $responseFactory,
         array $statusMap = [],
         private int $defaultStatus = 401,
+        private ?AuthenticationChallenge $wwwAuthenticate = null,
     ) {
         if ($defaultStatus < 400 || $defaultStatus > 599) throw new \InvalidArgumentException('The default denial status must be an HTTP error status.');
         $validatedMap = [];
@@ -37,6 +38,9 @@ final readonly class DeniedResponseFactory implements DeniedResponseFactoryInter
             $this->statusMap[$code] ?? $this->defaultStatus,
             ['error' => $code],
         );
+        if ($this->wwwAuthenticate !== null) {
+            $response = $this->wwwAuthenticate->apply($response);
+        }
 
         return $reason instanceof RateLimited
             ? $response->withHeader('Retry-After', (string) $reason->retryAfter)

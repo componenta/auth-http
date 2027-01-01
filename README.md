@@ -13,6 +13,43 @@ own packages.
 value determines the status mapping and the JSON error field. Invalid codes
 are replaced with `authentication_denied`.
 
+## WWW-Authenticate on 401
+
+Since 2.3, pass an `AuthenticationChallenge` to `DeniedResponseFactory` for
+routes that require credentials. Configure the scheme the resource accepts.
+This example assumes the API accepts Bearer tokens.
+
+```php
+use Componenta\Auth\Http\AuthenticationChallenge;
+use Componenta\Auth\Http\DeniedResponseFactory;
+use Componenta\Auth\Http\Middleware\RequireAuthenticationMiddleware;
+
+$denied = new DeniedResponseFactory(
+    $responses,
+    ['rate_limited' => 429, 'user_disabled' => 403],
+    wwwAuthenticate: new AuthenticationChallenge('Bearer', ['realm' => 'catalog']),
+);
+$requireAuthentication = new RequireAuthenticationMiddleware($denied);
+```
+
+The resolved 401 carries `WWW-Authenticate: Bearer realm="catalog"` and the
+existing JSON denial code. Other statuses keep their headers, including
+`Retry-After` on a rate limit. Configure a separate factory for the login form
+if it handles errors locally.
+
+Supply a scheme token and optional unquoted string parameters. The constructor
+validates names, rejects control characters and duplicate names regardless of
+case, and quotes and escapes parameter values. Use trusted configuration.
+A scheme without parameters, such as `new AuthenticationChallenge('Bearer')`,
+is also supported. Custom response factories can call `$challenge->apply($response)`
+to set one challenge on 401. This only describes the authentication method.
+Install the corresponding credential extractor and strategy separately.
+
+For compatibility, omitting `wwwAuthenticate` leaves existing responses
+unchanged. [RFC 9110 §15.5.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.2)
+requires an applicable challenge on every 401. Ensure the application supplies
+one here or at its HTTP boundary.
+
 ## Credential publication lifecycle
 
 `CredentialTransportState` belongs to one request. Authentication middleware

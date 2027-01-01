@@ -8,6 +8,7 @@ use Componenta\Auth\Denied\DeniedReason;
 use Componenta\Auth\Denied\RateLimited;
 use Componenta\Auth\Denied\Unauthorized;
 use Componenta\Auth\DeniedReasonInterface;
+use Componenta\Auth\Http\AuthenticationChallenge;
 use Componenta\Auth\Http\DeniedResponseFactory;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -15,6 +16,26 @@ use PHPUnit\Framework\TestCase;
 
 final class DeniedResponseFactoryTest extends TestCase
 {
+    public function testChallengeFollowsTheResolvedStatusWithoutChangingTheErrorContract(): void
+    {
+        $factory = new DeniedResponseFactory(
+            new Psr17Factory(),
+            ['unauthorized' => 401, 'rate_limited' => 429],
+            defaultStatus: 403,
+            wwwAuthenticate: new AuthenticationChallenge('Bearer', ['realm' => 'catalog']),
+        );
+
+        $response = $factory->create(new Unauthorized());
+        self::assertSame(401, $response->getStatusCode());
+        self::assertSame(['Bearer realm="catalog"'], $response->getHeader('WWW-Authenticate'));
+        self::assertSame('{"error":"unauthorized"}', (string) $response->getBody());
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+        self::assertFalse($factory->create(new DeniedReason('disabled'))->hasHeader('WWW-Authenticate'));
+        $limited = $factory->create(new RateLimited(37));
+        self::assertFalse($limited->hasHeader('WWW-Authenticate'));
+        self::assertSame('37', $limited->getHeaderLine('Retry-After'));
+    }
+
     public function testRateLimitedDenialPreservesRetryAfterAndJsonHeaders(): void
     {
         $factory = new DeniedResponseFactory(new Psr17Factory(), ['rate_limited' => 429]);

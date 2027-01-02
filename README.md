@@ -1,5 +1,9 @@
 # Componenta Auth HTTP
 
+## Attempt limits
+
+Install `componenta/rate-limiter ^1.1` to use `(new AttemptLimit($limiter))->check($key)`. Use a shared backend and a purpose-specific HMAC key. Each check debits once. Expose Retry-After only before the primary proof. Treat backend failures as unavailable without retrying the debit.
+
 PSR-7/PSR-15 integration for Componenta Auth.
 
 Version 2 uses `componenta/auth`, `componenta/identity` and `componenta/http`.
